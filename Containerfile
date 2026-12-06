@@ -9,7 +9,8 @@ FROM alpine:3.22
 RUN addgroup -S domainry && adduser -S -G domainry domainry
 WORKDIR /app
 COPY --from=build /out/domainry-usage /usr/local/bin/domainry-usage
-RUN mkdir -p /app/data /app/config && chown -R domainry:domainry /app
+RUN mkdir -p /app/data /app/config /var/lib/domainry-usage \
+    && chown -R domainry:domainry /app /var/lib/domainry-usage
 USER domainry
 EXPOSE 31941
 ENTRYPOINT ["/usr/local/bin/domainry-usage"]
