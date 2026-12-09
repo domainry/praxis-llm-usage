@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Praxis Usage design acceptance</title>
+  </head>
+  <body>
+    <div class="preview-shell">
+      <aside class="preview-sidebar" aria-label="Enterprise navigation">
+        <div class="preview-brand"><span>V</span><div><strong>Praxis</strong><small>Enterprise Console</small></div></div>
+        <div class="preview-tenant"><span aria-hidden="true"></span><strong>Acme Enterprise</strong></div>
+        <p>AI resources</p>
+        <nav><a href="#">Agents</a><a href="#">Models</a><a href="#" aria-current="page">Usage</a><a href="#">Skills &amp; MCP</a></nav>
+        <p>Security</p>
+        <nav><a href="#">Security</a><a href="#">Audit logs</a></nav>
+        <div class="preview-account"><span aria-hidden="true"></span><strong>Administrator</strong></div>
+      </aside>
+      <section class="preview-main">
+        <header class="preview-topbar"><span>Enterprise / Usage / Policies</span><div><span class="preview-search">⌕ Search</span><span class="preview-avatar" aria-hidden="true"></span></div></header>
+        <div id="preview-module"></div>
+      </section>
+    </div>
+    <script type="module" src="/src/preview.ts"></script>
+  </body>
+</html>

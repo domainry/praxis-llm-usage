@@ -1,0 +1,461 @@
+import { usageAudience, type PraxisUsageHost, type UsageScope } from "./contracts";
+
+export interface UsageRange {
+  fromMs: number;
+  toMs: number;
+}
+
+export interface UsageBalance {
+  accountCount: number;
+  baseCreditUnits: number;
+  adjustedCreditUnits: number;
+  availableCreditUnits: number;
+  consumedCreditUnits: number;
+  remainingCreditUnits: number;
+}
+
+export interface UsageAggregate {
+  invocationCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  chargedCreditUnits: number;
+  providerCostMicros?: number;
+}
+
+export interface UsageOverview {
+  scope: UsageScope;
+  range: UsageRange;
+  balance: UsageBalance;
+  usage: UsageAggregate;
+}
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface UsageInvocation {
+  invocationId: string;
+  requestId: string;
+  userId?: string;
+  routeKey: string;
+  protocol: string;
+  provider: string;
+  providerModel: string;
+  outcome: string;
+  reachedProvider: boolean;
+  usageSource: string;
+  usageTrusted: boolean;
+  tokens: TokenUsage;
+  chargedCreditUnits: number;
+  providerCostMicros?: number;
+  occurredAtMs: number;
+  recordedAtMs: number;
+}
+
+export interface UsageLedgerEntry {
+  entryId: string;
+  accountId: string;
+  referenceId: string;
+  entryType: string;
+  creditDeltaUnits: number;
+  consumedAfterUnits: number;
+  remainingAfterUnits: number;
+  createdAtMs: number;
+}
+
+export interface CursorPage<T> {
+  items: T[];
+  nextCursor?: string;
+}
+
+export interface UsagePolicy {
+	policyId: string;
+	scopeType: "tenant" | "user";
+	subjectId?: string;
+	period: "daily" | "monthly";
+	baseCreditUnits: number;
+	status: "active" | "disabled";
+	revision: number;
+}
+
+export interface CreatePolicyInput {
+	policyId: string;
+	scopeType: "tenant" | "user";
+	subjectId: string;
+	period: "daily" | "monthly";
+	baseCreditUnits: number;
+}
+
+export interface UpdatePolicyInput {
+	policyId: string;
+	expectedRevision: number;
+	baseCreditUnits: number;
+	status: "active" | "disabled";
+}
+
+export interface AdjustCreditsInput {
+	adjustmentId: string;
+	policyId: string;
+	creditDeltaUnits: number;
+	reason: string;
+}
+
+export class ApiFailure extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+    this.name = "ApiFailure";
+  }
+}
+
+const basePath = "/api/usage-management/v1";
+const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$/;
+const cursorPattern = /^[A-Za-z0-9_-]{1,2048}$/;
+const maximumPageSize = 200;
+
+export class UsageClient {
+  constructor(
+    private readonly host: PraxisUsageHost,
+    readonly scope: UsageScope,
+  ) {}
+
+  async overview(range: UsageRange, signal?: AbortSignal): Promise<UsageOverview> {
+    const response = await this.request("overview", range, undefined, signal);
+    return parseOverview(await responseJSON(response), this.scope, range);
+  }
+
+  async invocations(range: UsageRange, cursor?: string, signal?: AbortSignal): Promise<CursorPage<UsageInvocation>> {
+    const response = await this.request("invocations", range, cursor, signal);
+    return parseInvocationPage(await responseJSON(response), this.scope);
+  }
+
+  async ledger(range: UsageRange, cursor?: string, signal?: AbortSignal): Promise<CursorPage<UsageLedgerEntry>> {
+    const response = await this.request("ledger", range, cursor, signal);
+    return parseLedgerPage(await responseJSON(response), this.scope);
+  }
+
+  private request(resource: "overview" | "invocations" | "ledger", range: UsageRange, cursor?: string, signal?: AbortSignal): Promise<Response> {
+    assertRange(range);
+    if (cursor !== undefined && !cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_query");
+    const query = new URLSearchParams({ from_ms: String(range.fromMs), to_ms: String(range.toMs) });
+    if (resource !== "overview") {
+      query.set("limit", "50");
+      if (cursor) query.set("cursor", cursor);
+    }
+    const segment = this.scope === "own" ? "me" : "tenant";
+    return this.host.request({
+      audience: usageAudience,
+      path: `${basePath}/${segment}/${resource}?${query.toString()}`,
+      init: { method: "GET", headers: { Accept: "application/json" }, signal },
+    });
+  }
+}
+
+export class UsagePolicyClient {
+	constructor(private readonly host: PraxisUsageHost) {}
+
+	async policies(cursor?: string, signal?: AbortSignal): Promise<CursorPage<UsagePolicy>> {
+		if (cursor !== undefined && !cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_query");
+		const query = new URLSearchParams({ limit: "100" });
+		if (cursor) query.set("cursor", cursor);
+		const response = await this.host.request({
+			audience: usageAudience,
+			path: `${basePath}/tenant/policies?${query.toString()}`,
+			init: { method: "GET", headers: { Accept: "application/json" }, signal },
+		});
+		return parsePolicyPage(await responseJSON(response));
+	}
+
+	async create(input: CreatePolicyInput, signal?: AbortSignal): Promise<UsagePolicy> {
+		return this.write("/tenant/policies/create", input.policyId, {
+			policy_id: input.policyId,
+			scope_type: input.scopeType,
+			subject_id: input.scopeType === "user" ? input.subjectId : "",
+			period: input.period,
+			base_credit_units: input.baseCreditUnits,
+		}, signal);
+	}
+
+	async update(input: UpdatePolicyInput, signal?: AbortSignal): Promise<UsagePolicy> {
+		return this.write("/tenant/policies/update", `${input.policyId}:revision:${input.expectedRevision}`, {
+			policy_id: input.policyId,
+			expected_revision: input.expectedRevision,
+			base_credit_units: input.baseCreditUnits,
+			status: input.status,
+		}, signal);
+	}
+
+	async adjust(input: AdjustCreditsInput, signal?: AbortSignal): Promise<void> {
+		const response = await this.rawWrite("/tenant/credit-adjustments", input.adjustmentId, {
+			adjustment_id: input.adjustmentId,
+			policy_id: input.policyId,
+			credit_delta_units: input.creditDeltaUnits,
+			reason: input.reason,
+		}, signal);
+		await responseJSON(response);
+	}
+
+	private async write(path: string, idempotencyKey: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<UsagePolicy> {
+		const response = await this.rawWrite(path, idempotencyKey, body, signal);
+		return parsePolicy(await responseJSON(response), true);
+	}
+
+	private rawWrite(path: string, idempotencyKey: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+		if (!validIdentity(idempotencyKey)) throw new ApiFailure(400, "invalid_request");
+		return this.host.request({
+			audience: usageAudience,
+			path: `${basePath}${path}`,
+			init: {
+				method: "POST",
+				headers: { Accept: "application/json", "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+				body: JSON.stringify(body),
+				signal,
+			},
+		});
+	}
+}
+
+function parsePolicyPage(value: unknown): CursorPage<UsagePolicy> {
+	if (!isRecord(value) || !(exactKeys(value, ["items"]) || exactKeys(value, ["items", "next_cursor"])) ||
+		!Array.isArray(value.items) || value.items.length > maximumPageSize ||
+		("next_cursor" in value && (typeof value.next_cursor !== "string" || !cursorPattern.test(value.next_cursor)))) invalidResponse();
+	return {
+		items: value.items.map((item) => parsePolicy(item, false)),
+		...(typeof value.next_cursor === "string" ? { nextCursor: value.next_cursor } : {}),
+	};
+}
+
+function parsePolicy(value: unknown, writeResponse: boolean): UsagePolicy {
+	if (!isRecord(value)) invalidResponse();
+	const keys = ["policy_id", "scope_type", ...(value.scope_type === "user" ? ["subject_id"] : []), "period", "base_credit_units", "status", "revision", ...(writeResponse ? ["replayed"] : [])];
+	if (!exactKeys(value, keys) || !validIdentity(value.policy_id) ||
+		(value.scope_type !== "tenant" && value.scope_type !== "user") ||
+		(value.scope_type === "user" && !validIdentity(value.subject_id)) ||
+		(value.period !== "daily" && value.period !== "monthly") || !nonNegativeSafeInteger(value.base_credit_units) || value.base_credit_units < 1 ||
+		(value.status !== "active" && value.status !== "disabled") || !nonNegativeSafeInteger(value.revision) || value.revision < 1 ||
+		(writeResponse && typeof value.replayed !== "boolean")) invalidResponse();
+	return {
+		policyId: value.policy_id as string,
+		scopeType: value.scope_type as "tenant" | "user",
+		...(value.scope_type === "user" ? { subjectId: value.subject_id as string } : {}),
+		period: value.period as "daily" | "monthly",
+		baseCreditUnits: value.base_credit_units as number,
+		status: value.status as "active" | "disabled",
+		revision: value.revision as number,
+	};
+}
+
+export function parseOverview(value: unknown, expectedScope: UsageScope, expectedRange: UsageRange): UsageOverview {
+  if (!isRecord(value) || !exactKeys(value, ["scope", "from_ms", "to_ms", "balance", "usage"]) || value.scope !== expectedScope ||
+      value.from_ms !== expectedRange.fromMs || value.to_ms !== expectedRange.toMs || !isRecord(value.balance) || !isRecord(value.usage) ||
+      !exactKeys(value.balance, ["account_count", "base_credit_units", "adjusted_credit_units", "available_credit_units", "consumed_credit_units", "remaining_credit_units"])) {
+    invalidResponse();
+  }
+  const usageKeys = expectedScope === "tenant"
+    ? ["invocation_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "charged_credit_units", "provider_cost_micros"]
+    : ["invocation_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "charged_credit_units"];
+  if (!exactKeys(value.usage, usageKeys)) invalidResponse();
+  const balanceValues = [
+    value.balance.account_count, value.balance.base_credit_units, value.balance.adjusted_credit_units,
+    value.balance.available_credit_units, value.balance.consumed_credit_units, value.balance.remaining_credit_units,
+  ];
+  const usageValues = [
+    value.usage.invocation_count, value.usage.input_tokens, value.usage.output_tokens,
+    value.usage.cache_read_tokens, value.usage.cache_write_tokens, value.usage.charged_credit_units,
+  ];
+  if (!balanceValues.every(nonNegativeSafeInteger) || !usageValues.every(nonNegativeSafeInteger) ||
+      !Number.isSafeInteger(usageValues.map(Number).reduce((total, item) => total + item, 0)) ||
+      expectedScope === "tenant" && !nonNegativeSafeInteger(value.usage.provider_cost_micros)) invalidResponse();
+  return {
+    scope: expectedScope,
+    range: expectedRange,
+    balance: {
+      accountCount: value.balance.account_count as number,
+      baseCreditUnits: value.balance.base_credit_units as number,
+      adjustedCreditUnits: value.balance.adjusted_credit_units as number,
+      availableCreditUnits: value.balance.available_credit_units as number,
+      consumedCreditUnits: value.balance.consumed_credit_units as number,
+      remainingCreditUnits: value.balance.remaining_credit_units as number,
+    },
+    usage: {
+      invocationCount: value.usage.invocation_count as number,
+      inputTokens: value.usage.input_tokens as number,
+      outputTokens: value.usage.output_tokens as number,
+      cacheReadTokens: value.usage.cache_read_tokens as number,
+      cacheWriteTokens: value.usage.cache_write_tokens as number,
+      chargedCreditUnits: value.usage.charged_credit_units as number,
+      ...(expectedScope === "tenant" ? { providerCostMicros: value.usage.provider_cost_micros as number } : {}),
+    },
+  };
+}
+
+export function parseInvocationPage(value: unknown, expectedScope: UsageScope): CursorPage<UsageInvocation> {
+  const page = parsePageEnvelope(value, expectedScope);
+  return { items: page.items.map((item) => parseInvocation(item, expectedScope)), ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+}
+
+export function parseLedgerPage(value: unknown, expectedScope: UsageScope): CursorPage<UsageLedgerEntry> {
+  const page = parsePageEnvelope(value, expectedScope);
+  return { items: page.items.map(parseLedgerEntry), ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+}
+
+function parseInvocation(value: unknown, scope: UsageScope): UsageInvocation {
+  if (!isRecord(value)) invalidResponse();
+  const keys = [
+    "invocation_id", "request_id", ...(scope === "tenant" ? ["user_id"] : []), "route_key", "protocol", "provider",
+    "provider_model", "outcome", "reached_provider", "usage_source", "usage_trusted", "tokens", "charged_credit_units",
+    ...(scope === "tenant" ? ["provider_cost_micros"] : []), "occurred_at_ms", "recorded_at_ms",
+  ];
+  if (!exactKeys(value, keys) || !isRecord(value.tokens) || !exactKeys(value.tokens, ["input", "output", "cache_read", "cache_write"]) ||
+      ![value.invocation_id, value.request_id, value.route_key, value.protocol, value.provider, value.provider_model, value.outcome, value.usage_source].every(validIdentity) ||
+      scope === "tenant" && !validIdentity(value.user_id) || typeof value.reached_provider !== "boolean" || typeof value.usage_trusted !== "boolean" ||
+      ![value.tokens.input, value.tokens.output, value.tokens.cache_read, value.tokens.cache_write, value.charged_credit_units].every(nonNegativeSafeInteger) ||
+      !Number.isSafeInteger([value.tokens.input, value.tokens.output, value.tokens.cache_read, value.tokens.cache_write].map(Number).reduce((total, item) => total + item, 0)) ||
+      scope === "tenant" && !nonNegativeSafeInteger(value.provider_cost_micros) || !validMillis(value.occurred_at_ms) || !validMillis(value.recorded_at_ms)) {
+    invalidResponse();
+  }
+  return {
+    invocationId: value.invocation_id as string,
+    requestId: value.request_id as string,
+    ...(scope === "tenant" ? { userId: value.user_id as string } : {}),
+    routeKey: value.route_key as string,
+    protocol: value.protocol as string,
+    provider: value.provider as string,
+    providerModel: value.provider_model as string,
+    outcome: value.outcome as string,
+    reachedProvider: value.reached_provider as boolean,
+    usageSource: value.usage_source as string,
+    usageTrusted: value.usage_trusted as boolean,
+    tokens: {
+      input: value.tokens.input as number,
+      output: value.tokens.output as number,
+      cacheRead: value.tokens.cache_read as number,
+      cacheWrite: value.tokens.cache_write as number,
+    },
+    chargedCreditUnits: value.charged_credit_units as number,
+    ...(scope === "tenant" ? { providerCostMicros: value.provider_cost_micros as number } : {}),
+    occurredAtMs: value.occurred_at_ms as number,
+    recordedAtMs: value.recorded_at_ms as number,
+  };
+}
+
+function parseLedgerEntry(value: unknown): UsageLedgerEntry {
+  if (!isRecord(value) || !exactKeys(value, [
+    "entry_id", "account_id", "reference_id", "entry_type", "credit_delta_units", "consumed_after_units", "remaining_after_units", "created_at_ms",
+  ]) || ![value.entry_id, value.account_id, value.reference_id, value.entry_type].every(validIdentity) ||
+      !safeInteger(value.credit_delta_units) || !nonNegativeSafeInteger(value.consumed_after_units) ||
+      !safeInteger(value.remaining_after_units) || !validMillis(value.created_at_ms)) invalidResponse();
+  return {
+    entryId: value.entry_id as string,
+    accountId: value.account_id as string,
+    referenceId: value.reference_id as string,
+    entryType: value.entry_type as string,
+    creditDeltaUnits: value.credit_delta_units as number,
+    consumedAfterUnits: value.consumed_after_units as number,
+    remainingAfterUnits: value.remaining_after_units as number,
+    createdAtMs: value.created_at_ms as number,
+  };
+}
+
+function parsePageEnvelope(value: unknown, scope: UsageScope): { items: unknown[]; nextCursor?: string } {
+  if (!isRecord(value) || !(exactKeys(value, ["scope", "items"]) || exactKeys(value, ["scope", "items", "next_cursor"])) ||
+      value.scope !== scope || !Array.isArray(value.items) || value.items.length > maximumPageSize ||
+      ("next_cursor" in value && (typeof value.next_cursor !== "string" || !cursorPattern.test(value.next_cursor)))) invalidResponse();
+  return { items: value.items, ...(typeof value.next_cursor === "string" ? { nextCursor: value.next_cursor } : {}) };
+}
+
+async function responseJSON(response: Response): Promise<unknown> {
+  if (!response.ok) throw await failureFrom(response);
+  if (mediaType(response) !== "application/json") throw new ApiFailure(502, "invalid_response");
+  const text = await readLimitedText(response, 256 * 1024);
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new ApiFailure(502, "invalid_response");
+  }
+}
+
+async function failureFrom(response: Response): Promise<ApiFailure> {
+  let code = "request_failed";
+  try {
+    if (mediaType(response) === "application/json") {
+      const value = JSON.parse(await readLimitedText(response, 8 * 1024)) as unknown;
+      if (isRecord(value) && exactKeys(value, ["code"]) && validErrorCode(value.code)) code = value.code;
+    }
+  } catch {
+    // Dependency details are intentionally collapsed to a stable local failure.
+  }
+  return new ApiFailure(response.status, code);
+}
+
+async function readLimitedText(response: Response, limit: number): Promise<string> {
+  const declaredLength = Number(response.headers.get("Content-Length"));
+  if (Number.isFinite(declaredLength) && declaredLength > limit) throw new ApiFailure(502, "response_too_large");
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let length = 0;
+  let result = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > limit) {
+      await reader.cancel();
+      throw new ApiFailure(502, "response_too_large");
+    }
+    result += decoder.decode(value, { stream: true });
+  }
+  return result + decoder.decode();
+}
+
+function mediaType(response: Response): string {
+  return response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+function assertRange(value: UsageRange): void {
+  const maximum = 366 * 24 * 60 * 60 * 1000;
+  if (!validMillis(value.fromMs) || !validMillis(value.toMs) || value.toMs <= value.fromMs || value.toMs - value.fromMs > maximum) {
+    throw new ApiFailure(400, "invalid_query");
+  }
+}
+
+function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  const keys = Object.keys(value);
+  return keys.length === expected.length && expected.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function validIdentity(value: unknown): value is string {
+  return typeof value === "string" && identifier.test(value);
+}
+
+function validErrorCode(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_.:-]{0,127}$/.test(value);
+}
+
+function safeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function nonNegativeSafeInteger(value: unknown): value is number {
+  return safeInteger(value) && value >= 0;
+}
+
+function validMillis(value: unknown): value is number {
+  return nonNegativeSafeInteger(value) && value > 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function invalidResponse(): never {
+  throw new ApiFailure(502, "invalid_response");
+}

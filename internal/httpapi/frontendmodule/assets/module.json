@@ -1,0 +1,95 @@
+{
+  "schema": "praxis-console-source-module-v1",
+  "module_key": "praxis-llm-usage",
+  "owner_service": "praxis-llm-usage",
+  "version": "0.1.0",
+  "shell_contract_version": "praxis-console-shell-v1",
+  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.1.0/praxis-llm-usage-module.v0.1.0.js",
+  "content_digest_sha256": "5543233e1cf1d9e0df2fa45d7edb5549824b1a87e9cf05a4f0afaec867e43422",
+  "integrity": "sha256-VUMjPhzx2eDfL6RdfttVSYJLGofpzwWk8K+uyGfkNCI=",
+  "routes": [
+    {
+      "path": "/usage/me",
+      "export": "mountPraxisUsageOwnModule",
+      "required_capabilities": [
+        "usage.own.read"
+      ]
+    },
+    {
+      "path": "/usage/tenant",
+      "export": "mountPraxisUsageTenantModule",
+      "required_capabilities": [
+        "usage.tenant.read"
+      ]
+    },
+    {
+      "path": "/usage/policies",
+      "export": "mountPraxisUsagePolicyModule",
+      "required_capabilities": [
+        "usage.policy.manage"
+      ]
+    }
+  ],
+  "navigation": [
+    {
+      "group": "resources",
+      "key": "my-usage",
+      "route": "/usage/me",
+      "icon": "receipt-text",
+      "labels": {
+        "en-US": "My usage",
+        "zh-CN": "我的用量",
+        "ja-JP": "自分の使用量"
+      },
+      "required_capabilities": [
+        "usage.own.read"
+      ]
+    },
+    {
+      "group": "resources",
+      "key": "organization-usage",
+      "route": "/usage/tenant",
+      "icon": "receipt-text",
+      "labels": {
+        "en-US": "Organization usage",
+        "zh-CN": "组织用量",
+        "ja-JP": "組織の使用量"
+      },
+      "required_capabilities": [
+        "usage.tenant.read"
+      ]
+    },
+    {
+      "group": "resources",
+      "key": "usage-policies",
+      "route": "/usage/policies",
+      "icon": "receipt-text",
+      "labels": {
+        "en-US": "Usage policies",
+        "zh-CN": "用量策略",
+        "ja-JP": "使用量ポリシー"
+      },
+      "required_capabilities": [
+        "usage.policy.manage"
+      ]
+    }
+  ],
+  "api_bindings": [
+    {
+      "audience": "praxis-llm-usage",
+      "path_prefixes": [
+        "/api/usage-management/v1/"
+      ],
+      "methods": [
+        "GET",
+        "POST"
+      ]
+    }
+  ],
+  "locales": [
+    "en-US",
+    "zh-CN",
+    "ja-JP"
+  ],
+  "minimum_console_version": "0.1.0"
+}

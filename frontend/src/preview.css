@@ -1,0 +1,36 @@
+:root {
+  color: #18191b;
+  background: #f6f7f8;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
+
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+
+.preview-shell { min-height: 100vh; display: grid; grid-template-columns: 236px minmax(0, 1fr); }
+.preview-sidebar { position: sticky; top: 0; display: flex; height: 100vh; box-sizing: border-box; flex-direction: column; gap: 8px; padding: 26px 16px 18px; border-right: 1px solid #e1e3e6; background: #f8f9fa; }
+.preview-brand { display: flex; align-items: center; gap: 12px; margin: 0 10px 24px; }
+.preview-brand > span { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 11px; color: #fff; background: #1c1d20; font-size: 22px; font-weight: 760; }
+.preview-brand div { display: grid; }
+.preview-brand strong { font-size: 18px; }
+.preview-brand small { color: #6d7178; font-size: 12px; }
+.preview-tenant { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid #dfe2e6; border-radius: 8px; background: #fff; font-size: 13px; }
+.preview-tenant span { width: 25px; height: 25px; border-radius: 6px; background: #e5e7ea; }
+.preview-sidebar > p { margin: 14px 10px 0; color: #959aa2; font-size: 11px; font-weight: 650; text-transform: uppercase; }
+.preview-sidebar nav { display: grid; gap: 3px; }
+.preview-sidebar a { padding: 9px 12px; border-radius: 7px; color: #44484f; font-size: 13px; text-decoration: none; }
+.preview-sidebar a[aria-current="page"] { color: #17191c; background: #e8ebef; font-weight: 650; }
+.preview-account { display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 10px; font-size: 13px; }
+.preview-account span, .preview-avatar { width: 32px; height: 32px; border-radius: 50%; background: #dfe2e6; }
+.preview-main { min-width: 0; }
+.preview-topbar { display: flex; height: 56px; box-sizing: border-box; align-items: center; justify-content: space-between; padding: 0 28px; border-bottom: 1px solid #e1e3e6; color: #6d7178; background: #fff; font-size: 13px; }
+.preview-topbar > div { display: flex; align-items: center; gap: 20px; }
+.preview-search { display: inline-flex; min-width: 150px; height: 32px; align-items: center; padding: 0 12px; border: 1px solid #dfe2e6; border-radius: 7px; }
+.preview-denied { display: grid; min-height: calc(100vh - 56px); place-content: center; gap: 8px; color: #ad342d; text-align: center; }
+.preview-denied span { color: #6d7178; font-size: 13px; }
+
+@media (max-width: 900px) {
+  .preview-shell { grid-template-columns: 1fr; }
+  .preview-sidebar { display: none; }
+  .preview-topbar { padding: 0 16px; }
+  .preview-search { display: none; }
+}
