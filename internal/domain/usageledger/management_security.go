@@ -69,6 +69,12 @@ func (event ManagementSecurityEvent) Validate() error {
 		event.OccurredAt.IsZero() {
 		return ErrInvalid
 	}
+	if event.TenantID == "" {
+		if event.UserID != "" || event.AuthorizationRevision != "" {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if !ValidIdentity(event.TenantID) || !ValidIdentity(event.UserID) || !ValidIdentity(event.AuthorizationRevision) {
 		return ErrInvalid
 	}
@@ -82,7 +88,7 @@ func validDigest(value string) bool {
 
 func validManagementMethod(value string) bool {
 	switch value {
-	case "GET", "POST", "OPTIONS":
+	case "GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS":
 		return true
 	default:
 		return false

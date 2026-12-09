@@ -4,7 +4,7 @@
 
 ## 当前可用性
 
-Binary 始终只监听 `31941`，开放 `GET /live`、`GET /ready`、版本固定的 Source-owned 前端模块，以及只接受 Praxis Service Principal 的 Admit/Settlement 数据面。设置 `PRAXIS_LLM_USAGE_MANAGEMENT_ENABLED=true` 后，同一端口增加正式管理 API；启动会先建立发布版 `domainry-identity-sdk v0.1.54` 全局 Application Binding、对账权限目录并取得 Human Principal Authenticator 与在线 Authorization，任何 Identity 配置、权限对账或绑定失败都会阻止服务 Ready，不存在静态 Token 回退。
+Binary 始终只监听 `31941`，开放 `GET /live`、`GET /ready`、版本固定的 Source-owned 前端模块，以及只接受 Praxis Service Principal 的 Admit/Settlement 数据面。设置 `PRAXIS_LLM_USAGE_MANAGEMENT_ENABLED=true` 后，同一端口增加正式管理 API；启动会先建立发布版 `domainry-identity-sdk v0.1.58` 全局 Application Binding、对账权限目录并取得 Human Principal Authenticator 与在线 Authorization，再通过正式 `github.com/domainry/praxis-protocol/go/v9 v9.3.0` 的 `managementhttp` 完整绑定 10 条 Human 管理策略。任何 Identity 配置、权限对账、允许 Origin、策略或 Handler 绑定失败都会阻止服务 Ready，不存在静态 Token 回退。
 
 管理接口固定为以下路由：
 
@@ -71,8 +71,8 @@ npm run build
 - Evidence 只保存计量与路由事实；敏感正文不得进入数据库、日志、错误、Metrics、Trace 或 Audit。
 - 内部 HTTP Adapter 拒绝浏览器 Origin/Cookie、转发身份 Header、请求自报 Tenant/User、重复 Authorization、非精确 JSON Content-Type/Accept、未知字段、重复 JSON Member、尾随 JSON 和超限 Body；Admit 只返回准入决定及后续结算必须绑定的 Admission Digest，Settlement 只返回收据标识，不返回 Account Binding、Token、费用或余额。
 - 管理查询只接受唯一 Bearer Authorization，拒绝 Cookie、DPoP、Forwarded、自报 Tenant/User/Authorization Revision、请求 Body 和隐式 `HEAD`；Identity Access Bundle 必须未过期并与 Principal 的 Tenant、User、Authorization Revision 精确一致，Workflow Workload 不能冒充 Human 管理用户。
-- 浏览器 CORS 只反射显式 HTTPS 白名单 Origin，不返回 `Access-Control-Allow-Credentials`；读请求只允许 `GET + Authorization`，写请求只允许 `POST + Authorization + Content-Type + Idempotency-Key` 且 Origin 必须存在。开发模式仅额外允许 Loopback HTTP Origin。写 DTO 采用限长、拒绝未知/重复/尾随 JSON 的字段级验证，Reason 只接受无控制字符和无标记的纯文本；React 文本渲染、JSON HTML Escape 与 CSP/nosniff 共同构成展示边界。
-- 所有管理端点在认证后使用数据库时间的 `tenant_id + user_id + endpoint_policy` 固定窗口限流。拒绝审计只保存随机 Event ID、Principal Tenant/User、Authorization Revision、Endpoint Policy、Method、稳定 Reason、Origin Digest 和时间；Policy 成功审计只保存租户范围、策略结果、Actor、Authorization Revision 与不可逆摘要。两类审计均不保存 Token、Body、Payload、Secret、Credential、Cookie 或 Idempotency Key。
+- Human 管理路由由共享 `managementhttp` 执行 Fail-closed 注册、Exact-Origin/Preflight、唯一 Bearer、Cookie/Forwarded/自报身份 Header 拒绝、Query/Body/Idempotency 边界和安全响应头；Bearer 请求夹带 Cookie 会直接拒绝。读请求只允许 `GET + Authorization`，写请求只允许 `POST + Authorization + Content-Type + Idempotency-Key` 且 Origin 必须存在；Usage 自己继续强制唯一 `Accept: application/json`。开发模式仅额外允许 Loopback HTTP Origin。Policy/Adjustment DTO 把 ID 声明为 `OpaqueID`，Scope/Period/Status 声明为封闭 `Enum`，Reason 声明为 `PlainText`；Strict JSON 拒绝未知/重复/尾随 JSON，Reason 拒绝控制字符和 Markup。Admit/Settlement Evidence、Provider Model 字符串和计量事实属于独立 Service 数据面，不进入管理字段/XSS 清洗。
+- 所有管理端点在认证后使用数据库时间的 `tenant_id + user_id + endpoint_policy` 固定窗口限流。入口拒绝与认证后拒绝都只保存随机 Event ID、可选的 Principal Tenant/User/Authorization Revision、Endpoint Policy、Method、稳定 Reason、Origin Digest 和时间；Policy 成功审计只保存租户范围、策略结果、Actor、Authorization Revision 与不可逆摘要。两类审计均不保存 Token、Body、Payload、Secret、Credential、Cookie 或 Idempotency Key。
 - Own/Tenant 是两个固定 Endpoint Policy 和两个独立应用用例。即便同一 Principal 同时拥有两项权限，访问 `/me/*` 仍只能生成 `tenant_id + subject_id` SQL Predicate，访问 `/tenant/*` 仍只能生成 Principal Tenant Predicate。
 - Service 业务路由只信任本地 JWKS 验证的 Praxis Service Principal；不能用静态 Bearer Token、远程 verifier 凭据或 `X-Praxis-Tenant-ID` 恢复旧链路。
 - SQLite 文件拒绝符号链接和宽权限，目录只允许 Owner 写入，数据库固定 `0600`；PostgreSQL/MySQL/TiDB DSN 不回显到错误。
@@ -103,7 +103,7 @@ frontend                                 Usage 自有 React 模块、三语言�
 - `DATABASE_SCHEMA`：可选 PostgreSQL Schema；SQLite/MySQL/TiDB 拒绝该值。
 - `PRAXIS_LLM_USAGE_BIND_HOST`：监听地址，默认 `0.0.0.0`。
 - `PRAXIS_LLM_USAGE_MANAGEMENT_ENABLED`：`true|false`，默认 `false`；开启 Human 管理查询，不创建第二个端口。
-- `PRAXIS_LLM_USAGE_MANAGEMENT_ALLOWED_ORIGINS`：逗号分隔精确 Origin 白名单；未配置时拒绝所有带 `Origin` 的请求。无 Origin 的服务端 GET 可用，但浏览器写请求始终要求白名单 Origin。
+- `PRAXIS_LLM_USAGE_MANAGEMENT_ALLOWED_ORIGINS`：逗号分隔精确 Origin 白名单；管理面启用时必须非空且全部合法，否则拒绝启动。无 Origin 的服务端 GET 仍可用，浏览器写请求始终要求白名单 Origin。
 - `PRAXIS_LLM_USAGE_DEVELOPMENT`：`true|false`，默认 `false`；只用于允许 Loopback HTTP Identity Endpoint 与管理 Origin。
 - `PRAXIS_IDENTITY_RUNTIME_ISSUER`：Praxis Service Principal 的精确签发者。
 - `PRAXIS_IDENTITY_TRUST_BUNDLE_FILE`：Identity `/praxis/.well-known/jwks.json` 的只读绝对路径；文件必须通过安全文件边界加载并由部署系统原子轮换。

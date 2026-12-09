@@ -1,14 +1,12 @@
 package usage
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
 	handlers "github.com/domainry/praxis-llm-usage/internal/handlers/usageledger"
+	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 )
 
 type createPolicyRequest struct {
@@ -87,7 +85,7 @@ func (handler *managementHandler) serveCreatePolicy(
 	principal domain.ManagementPrincipal,
 ) {
 	var input createPolicyRequest
-	if !decodeManagementJSON(response, request, policy.BodyLimit, &input) {
+	if !handler.decodeManagementInput(request, policy, principal, &input) {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -122,7 +120,7 @@ func (handler *managementHandler) serveUpdatePolicy(
 	principal domain.ManagementPrincipal,
 ) {
 	var input updatePolicyRequest
-	if !decodeManagementJSON(response, request, policy.BodyLimit, &input) || !domain.ValidIdentity(input.PolicyID) ||
+	if !handler.decodeManagementInput(request, policy, principal, &input) || !domain.ValidIdentity(input.PolicyID) ||
 		input.ExpectedRevision < 1 || input.BaseCreditUnits < 1 || input.Status != "active" && input.Status != "disabled" ||
 		request.Header.Get("Idempotency-Key") != input.PolicyID+":revision:"+strconv.FormatInt(input.ExpectedRevision, 10) {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
@@ -146,7 +144,7 @@ func (handler *managementHandler) serveAdjustCredits(
 	principal domain.ManagementPrincipal,
 ) {
 	var input adjustCreditsRequest
-	if !decodeManagementJSON(response, request, policy.BodyLimit, &input) || !domain.ValidIdentity(input.AdjustmentID) ||
+	if !handler.decodeManagementInput(request, policy, principal, &input) || !domain.ValidIdentity(input.AdjustmentID) ||
 		!domain.ValidIdentity(input.PolicyID) || input.CreditDeltaUnits == 0 || !domain.ValidReason(input.Reason) ||
 		request.Header.Get("Idempotency-Key") != input.AdjustmentID {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
@@ -182,13 +180,15 @@ func newPolicyWriteResponse(value domain.Policy, replayed bool) policyWriteRespo
 	}
 }
 
-func decodeManagementJSON(response http.ResponseWriter, request *http.Request, limit int64, target any) bool {
-	request.Body = http.MaxBytesReader(response, request.Body, limit)
-	content, err := io.ReadAll(request.Body)
-	if err != nil || len(content) == 0 || rejectDuplicateJSONNames(content) != nil {
+func (handler *managementHandler) decodeManagementInput(
+	request *http.Request,
+	policy ManagementEndpointPolicy,
+	principal domain.ManagementPrincipal,
+	target any,
+) bool {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, target); err != nil {
+		handler.auditRejection(request, policy, principal, "content_contract_invalid")
 		return false
 	}
-	decoder := json.NewDecoder(bytes.NewReader(content))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(target) == nil && decoder.Decode(&struct{}{}) == io.EOF
+	return true
 }

@@ -1,34 +1,42 @@
 package usage
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
+	"sort"
 	"strings"
+	"time"
 
+	identitysdk "github.com/domainry/domainry-identity-sdk"
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
+	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 )
 
-const managementTokenLimit = 16 << 10
+type managementPolicyContextKey struct{}
 
-type managementOrigins struct {
-	allowed map[string]struct{}
-}
-
-func newManagementOrigins(values []string, development bool) (managementOrigins, error) {
-	result := managementOrigins{allowed: make(map[string]struct{}, len(values))}
+func buildManagementOrigins(values []string, development bool) ([]string, error) {
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
 	for _, value := range values {
 		origin, err := normalizeManagementOrigin(value, development)
 		if err != nil {
-			return managementOrigins{}, err
+			return nil, err
 		}
-		if _, duplicate := result.allowed[origin]; duplicate {
-			return managementOrigins{}, errors.New("usage management origin is duplicated")
+		if _, duplicate := seen[origin]; duplicate {
+			return nil, errors.New("usage management origin is duplicated")
 		}
-		result.allowed[origin] = struct{}{}
+		seen[origin] = struct{}{}
+		result = append(result, origin)
 	}
+	if len(result) == 0 {
+		return nil, errors.New("usage management origins are required")
+	}
+	sort.Strings(result)
 	return result, nil
 }
 
@@ -52,122 +60,129 @@ func normalizeManagementOrigin(value string, development bool) (string, error) {
 	return scheme + "://" + origin.Host, nil
 }
 
-func (origins managementOrigins) authorize(response http.ResponseWriter, request *http.Request) (bool, bool) {
-	values := request.Header.Values("Origin")
-	if len(values) == 0 {
-		return false, true
-	}
-	if len(values) != 1 || strings.TrimSpace(values[0]) != values[0] {
-		writeManagementError(response, http.StatusForbidden, "origin_forbidden")
-		return false, false
-	}
-	if _, allowed := origins.allowed[values[0]]; !allowed {
-		writeManagementError(response, http.StatusForbidden, "origin_forbidden")
-		return false, false
-	}
-	response.Header().Set("Access-Control-Allow-Origin", values[0])
-	response.Header().Add("Vary", "Origin")
-	return true, true
+func (handler *managementHandler) withManagementPolicy(policy ManagementEndpointPolicy, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		ctx := context.WithValue(request.Context(), managementPolicyContextKey{}, policy)
+		next.ServeHTTP(response, request.WithContext(ctx))
+	})
 }
 
-func validateManagementRequestShape(request *http.Request, policy ManagementEndpointPolicy) (int, bool) {
-	if request == nil || request.URL == nil || request.Method != policy.Method || len(request.TransferEncoding) != 0 {
-		return http.StatusBadRequest, false
-	}
-	for _, header := range []string{
-		"Cookie", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
-		"X-Tenant-ID", "X-Domainry-Tenant-ID", "X-Praxis-Tenant-ID", "X-User-ID", "X-Domainry-User-ID",
-		"X-Principal-ID", "X-Authorization-Revision", "DPoP", "Content-Encoding",
-		"Access-Control-Request-Method", "Access-Control-Request-Headers",
-		"Access-Control-Request-Private-Network",
-	} {
-		if len(request.Header.Values(header)) != 0 {
-			return http.StatusBadRequest, false
+func managementPolicyFromContext(ctx context.Context) ManagementEndpointPolicy {
+	if ctx != nil {
+		if policy, ok := ctx.Value(managementPolicyContextKey{}).(ManagementEndpointPolicy); ok {
+			return policy
 		}
 	}
-	accepts := request.Header.Values("Accept")
-	if len(accepts) != 1 || strings.TrimSpace(strings.ToLower(accepts[0])) != "application/json" {
-		return http.StatusBadRequest, false
-	}
-	if policy.Write {
-		if request.URL.RawQuery != "" || request.ContentLength < 1 || request.ContentLength > policy.BodyLimit ||
-			request.Body == nil || request.Body == http.NoBody {
-			return http.StatusBadRequest, false
-		}
-		contentTypes := request.Header.Values("Content-Type")
-		if len(contentTypes) != 1 || strings.TrimSpace(strings.ToLower(contentTypes[0])) != "application/json" {
-			return http.StatusBadRequest, false
-		}
-		idempotencyKeys := request.Header.Values("Idempotency-Key")
-		if len(idempotencyKeys) != 1 || idempotencyKeys[0] != strings.TrimSpace(idempotencyKeys[0]) ||
-			!domain.ValidIdentity(idempotencyKeys[0]) {
-			return http.StatusBadRequest, false
-		}
-	} else if request.ContentLength > 0 || request.Body != nil && request.Body != http.NoBody ||
-		len(request.Header.Values("Idempotency-Key")) != 0 || len(request.Header.Values("Content-Type")) != 0 {
-		return http.StatusBadRequest, false
-	}
-	if !validManagementBearer(request) {
-		return http.StatusUnauthorized, false
-	}
-	return http.StatusOK, true
+	return ManagementEndpointPolicy{}
 }
 
-func validManagementBearer(request *http.Request) bool {
-	values := request.Header.Values("Authorization")
-	if len(values) != 1 || strings.Contains(values[0], ",") {
-		return false
-	}
-	parts := strings.Fields(values[0])
-	return len(parts) == 2 && values[0] == parts[0]+" "+parts[1] && strings.EqualFold(parts[0], "Bearer") &&
-		parts[1] == strings.TrimSpace(parts[1]) &&
-		len(parts[1]) > 0 && len(parts[1]) <= managementTokenLimit && !strings.ContainsAny(parts[1], "\r\n")
-}
-
-func validateManagementPreflight(request *http.Request, policy ManagementEndpointPolicy, knownPath bool) bool {
-	if request == nil || request.Method != http.MethodOptions || !knownPath ||
-		request.ContentLength > 0 || len(request.TransferEncoding) != 0 || request.Body != nil && request.Body != http.NoBody {
-		return false
-	}
-	for _, header := range []string{
-		"Authorization", "Cookie", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
-		"X-Tenant-ID", "X-Domainry-Tenant-ID", "X-Praxis-Tenant-ID", "X-User-ID", "X-Domainry-User-ID",
-		"X-Principal-ID", "X-Authorization-Revision", "DPoP", "Idempotency-Key", "Content-Type",
-		"Content-Encoding", "Access-Control-Request-Private-Network",
-	} {
-		if len(request.Header.Values(header)) != 0 {
-			return false
+func (handler *managementHandler) requireManagementAccept(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		values := request.Header.Values("Accept")
+		if len(values) != 1 || strings.ToLower(strings.TrimSpace(values[0])) != "application/json" {
+			handler.recordRequestRejection(request, "accept_invalid")
+			writeManagementError(response, http.StatusBadRequest, "invalid_request")
+			return
 		}
-	}
-	methods := request.Header.Values("Access-Control-Request-Method")
-	if len(methods) != 1 || methods[0] != policy.Method {
-		return false
-	}
-	values := request.Header.Values("Access-Control-Request-Headers")
-	if len(values) != 1 {
-		return false
-	}
-	headers := strings.Split(values[0], ",")
-	for index := range headers {
-		headers[index] = strings.ToLower(strings.TrimSpace(headers[index]))
-	}
-	slices.Sort(headers)
-	expected := []string{"authorization"}
-	if policy.Write {
-		expected = []string{"authorization", "content-type", "idempotency-key"}
-	}
-	return slices.Equal(headers, expected)
+		next.ServeHTTP(response, request)
+	})
 }
 
-func writeManagementPreflight(response http.ResponseWriter, policy ManagementEndpointPolicy) {
-	response.Header().Set("Access-Control-Allow-Methods", policy.Method)
-	allowedHeaders := "Authorization"
-	if policy.Write {
-		allowedHeaders = "Authorization, Content-Type, Idempotency-Key"
+func writeManagementTransportRejection(response http.ResponseWriter, rejection managementhttp.Rejection) {
+	code := "invalid_request"
+	switch rejection.Status {
+	case http.StatusUnauthorized:
+		code = "unauthorized"
+	case http.StatusForbidden:
+		code = "origin_forbidden"
+	case http.StatusNotFound:
+		code = "not_found"
+	case http.StatusServiceUnavailable:
+		code = "unavailable"
 	}
-	response.Header().Set("Access-Control-Allow-Headers", allowedHeaders)
-	response.Header().Set("Access-Control-Max-Age", "600")
-	response.Header().Add("Vary", "Access-Control-Request-Method")
-	response.Header().Add("Vary", "Access-Control-Request-Headers")
-	response.WriteHeader(http.StatusNoContent)
+	if rejection.Status == http.StatusUnauthorized {
+		response.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	writeManagementError(response, rejection.Status, code)
+}
+
+func (handler *managementHandler) observeTransportRejection(event managementhttp.RejectionEvent) {
+	handler.recordSecurityEvent(context.Background(), domain.ManagementSecurityEvent{
+		Event:    domain.ManagementSecurityEventRejected,
+		TenantID: event.Principal.TenantID, UserID: event.Principal.UserID,
+		AuthorizationRevision: event.Principal.AuthorizationRevision,
+		EndpointPolicy:        event.PolicyID, Method: event.Method, Reason: transportRejectionReason(event.Reason),
+		OriginDigest: event.OriginDigest, OccurredAt: handler.clock.Now().UTC(),
+	})
+}
+
+func transportRejectionReason(reason string) string {
+	switch reason {
+	case managementhttp.CodeOriginRequired:
+		return "origin_required"
+	case managementhttp.CodeOriginForbidden:
+		return "origin_forbidden"
+	case managementhttp.CodePreflightInvalid:
+		return "preflight_invalid"
+	case managementhttp.CodeRouteNotFound:
+		return "route_not_found"
+	case managementhttp.CodeRequestTargetInvalid:
+		return "request_target_invalid"
+	case managementhttp.CodeAuthorizationInvalid:
+		return "authorization_invalid"
+	case managementhttp.CodeCSRFInvalid:
+		return "csrf_invalid"
+	default:
+		return "request_shape_invalid"
+	}
+}
+
+func (handler *managementHandler) identityError(response http.ResponseWriter, request *http.Request, status int, code string) {
+	reason := "authentication_failed"
+	publicCode := "unauthorized"
+	if code == "auth.permission_denied" {
+		status, publicCode, reason = http.StatusForbidden, code, "authorization_denied"
+	} else if code == "auth.password_change_required" {
+		status, publicCode, reason = http.StatusForbidden, code, "password_change_required"
+	} else if status >= http.StatusInternalServerError {
+		status, publicCode, reason = http.StatusServiceUnavailable, "identity_unavailable", "authentication_unavailable"
+	}
+	if status == http.StatusUnauthorized {
+		response.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	handler.recordRequestRejection(request, reason)
+	writeManagementError(response, status, publicCode)
+}
+
+func (handler *managementHandler) recordRequestRejection(request *http.Request, reason string) {
+	if request == nil {
+		return
+	}
+	policy := managementPolicyFromContext(request.Context())
+	event := domain.ManagementSecurityEvent{
+		Event: domain.ManagementSecurityEventRejected, EndpointPolicy: policy.ID,
+		Method: request.Method, Reason: reason, OccurredAt: handler.clock.Now().UTC(),
+	}
+	if origins := request.Header.Values("Origin"); len(origins) == 1 {
+		event.OriginDigest = domain.Fingerprint(origins[0])
+	}
+	if principal, ok := identitysdk.PrincipalFromContext(request.Context()); ok {
+		event.TenantID, event.UserID = principal.TenantID, principal.UserID
+		event.AuthorizationRevision = principal.AuthorizationRevision
+	}
+	handler.recordSecurityEvent(context.WithoutCancel(request.Context()), event)
+}
+
+func (handler *managementHandler) recordSecurityEvent(ctx context.Context, event domain.ManagementSecurityEvent) {
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return
+	}
+	event.EventID = hex.EncodeToString(random)
+	if event.Validate() != nil {
+		return
+	}
+	auditContext, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	_ = handler.auditor.RecordManagementSecurityEvent(auditContext, event)
 }

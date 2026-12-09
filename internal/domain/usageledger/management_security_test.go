@@ -47,6 +47,11 @@ func TestManagementSecurityEventContainsOnlyLowSensitivityFacts(t *testing.T) {
 	if err := event.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	anonymous := event
+	anonymous.TenantID, anonymous.UserID, anonymous.AuthorizationRevision = "", "", ""
+	if err := anonymous.Validate(); err != nil {
+		t.Fatalf("anonymous transport rejection must be auditable: %v", err)
+	}
 	for _, mutate := range []func(*ManagementSecurityEvent){
 		func(value *ManagementSecurityEvent) { value.EventID = "raw-request-id" },
 		func(value *ManagementSecurityEvent) { value.Reason = "Bearer secret" },

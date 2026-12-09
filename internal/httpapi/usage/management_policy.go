@@ -3,95 +3,204 @@ package usage
 import (
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
 	handlers "github.com/domainry/praxis-llm-usage/internal/handlers/usageledger"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
 )
 
-const ManagementBasePath = "/api/usage-management/v1"
+const (
+	ManagementBasePath   = "/api/usage-management/v1"
+	managementMinimumACR = "identity.authenticated"
+)
 
 type ManagementEndpointPolicy struct {
-	ID              string
-	Method          string
-	Path            string
-	Capability      string
-	Scope           handlers.DataScopeKind
-	Resource        string
-	Write           bool
-	BodyLimit       int64
-	MaximumRequests int64
-	WindowSeconds   int64
-	AccessObject    string
-	AccessAction    string
+	protocol.ManagementEndpointSecurityPolicy
+	Capability     string
+	Scope          handlers.DataScopeKind
+	Resource       string
+	RateLimitScope string
 }
 
-var managementEndpointPolicies = []ManagementEndpointPolicy{
-	{ID: "usage.own.overview", Method: http.MethodGet, Path: ManagementBasePath + "/me/overview", Capability: domain.CapabilityOwnRead, Scope: handlers.DataScopeOwn, Resource: "overview", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.own.invocations", Method: http.MethodGet, Path: ManagementBasePath + "/me/invocations", Capability: domain.CapabilityOwnRead, Scope: handlers.DataScopeOwn, Resource: "invocations", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.own.ledger", Method: http.MethodGet, Path: ManagementBasePath + "/me/ledger", Capability: domain.CapabilityOwnRead, Scope: handlers.DataScopeOwn, Resource: "ledger", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.tenant.overview", Method: http.MethodGet, Path: ManagementBasePath + "/tenant/overview", Capability: domain.CapabilityTenantRead, Scope: handlers.DataScopeTenant, Resource: "overview", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.tenant.invocations", Method: http.MethodGet, Path: ManagementBasePath + "/tenant/invocations", Capability: domain.CapabilityTenantRead, Scope: handlers.DataScopeTenant, Resource: "invocations", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.tenant.ledger", Method: http.MethodGet, Path: ManagementBasePath + "/tenant/ledger", Capability: domain.CapabilityTenantRead, Scope: handlers.DataScopeTenant, Resource: "ledger", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.policy.list", Method: http.MethodGet, Path: ManagementBasePath + "/tenant/policies", Capability: domain.CapabilityPolicyManage, Scope: handlers.DataScopeTenant, Resource: "policies", MaximumRequests: 120, WindowSeconds: 60},
-	{ID: "usage.policy.create", Method: http.MethodPost, Path: ManagementBasePath + "/tenant/policies/create", Capability: domain.CapabilityPolicyManage, Scope: handlers.DataScopeTenant, Resource: "policy_create", Write: true, BodyLimit: 4 << 10, MaximumRequests: 30, WindowSeconds: 60, AccessObject: "usage.policy", AccessAction: "manage"},
-	{ID: "usage.policy.update", Method: http.MethodPost, Path: ManagementBasePath + "/tenant/policies/update", Capability: domain.CapabilityPolicyManage, Scope: handlers.DataScopeTenant, Resource: "policy_update", Write: true, BodyLimit: 4 << 10, MaximumRequests: 30, WindowSeconds: 60, AccessObject: "usage.policy", AccessAction: "manage"},
-	{ID: "usage.credit.adjust", Method: http.MethodPost, Path: ManagementBasePath + "/tenant/credit-adjustments", Capability: domain.CapabilityCreditAdjust, Scope: handlers.DataScopeTenant, Resource: "credit_adjust", Write: true, BodyLimit: 4 << 10, MaximumRequests: 30, WindowSeconds: 60, AccessObject: "usage.credit", AccessAction: "adjust"},
+var managementEndpointPolicyTemplates = []ManagementEndpointPolicy{
+	managementPolicy("usage.own.overview", http.MethodGet, ManagementBasePath+"/me/overview", domain.CapabilityOwnRead, handlers.DataScopeOwn, "overview", 0),
+	managementPolicy("usage.own.invocations", http.MethodGet, ManagementBasePath+"/me/invocations", domain.CapabilityOwnRead, handlers.DataScopeOwn, "invocations", 0),
+	managementPolicy("usage.own.ledger", http.MethodGet, ManagementBasePath+"/me/ledger", domain.CapabilityOwnRead, handlers.DataScopeOwn, "ledger", 0),
+	managementPolicy("usage.tenant.overview", http.MethodGet, ManagementBasePath+"/tenant/overview", domain.CapabilityTenantRead, handlers.DataScopeTenant, "overview", 0),
+	managementPolicy("usage.tenant.invocations", http.MethodGet, ManagementBasePath+"/tenant/invocations", domain.CapabilityTenantRead, handlers.DataScopeTenant, "invocations", 0),
+	managementPolicy("usage.tenant.ledger", http.MethodGet, ManagementBasePath+"/tenant/ledger", domain.CapabilityTenantRead, handlers.DataScopeTenant, "ledger", 0),
+	managementPolicy("usage.policy.list", http.MethodGet, ManagementBasePath+"/tenant/policies", domain.CapabilityPolicyManage, handlers.DataScopeTenant, "policies", 0),
+	managementPolicy("usage.policy.create", http.MethodPost, ManagementBasePath+"/tenant/policies/create", domain.CapabilityPolicyManage, handlers.DataScopeTenant, "policy_create", 4<<10),
+	managementPolicy("usage.policy.update", http.MethodPost, ManagementBasePath+"/tenant/policies/update", domain.CapabilityPolicyManage, handlers.DataScopeTenant, "policy_update", 4<<10),
+	managementPolicy("usage.credit.adjust", http.MethodPost, ManagementBasePath+"/tenant/credit-adjustments", domain.CapabilityCreditAdjust, handlers.DataScopeTenant, "credit_adjust", 4<<10),
 }
 
-func ManagementEndpointPolicies() []ManagementEndpointPolicy {
-	return slices.Clone(managementEndpointPolicies)
+func managementPolicy(
+	id, method, path, capability string,
+	scope handlers.DataScopeKind,
+	resource string,
+	bodyLimit int64,
+) ManagementEndpointPolicy {
+	separator := strings.LastIndexByte(capability, '.')
+	write := method == http.MethodPost
+	protocolMethod := protocol.ManagementMethodGet
+	kind := protocol.ManagementEndpointRead
+	idempotency := protocol.ManagementIdempotencyNotApplicable
+	maximumRequests := uint64(120)
+	body := protocol.ManagementBodyPolicy{DTOPolicyID: id + ".v1"}
+	if write {
+		protocolMethod = protocol.ManagementMethodPost
+		kind = protocol.ManagementEndpointWrite
+		idempotency = protocol.ManagementIdempotencyRequired
+		maximumRequests = 30
+		contentType := "application/json"
+		body = protocol.ManagementBodyPolicy{
+			MaximumBytes: uint64(bodyLimit), ContentType: &contentType, StrictJSON: true,
+			DTOPolicyID: id + ".v1", Fields: managementFields(id),
+		}
+	}
+	return ManagementEndpointPolicy{
+		ManagementEndpointSecurityPolicy: protocol.ManagementEndpointSecurityPolicy{
+			ContractVersion: protocol.ManagementEndpointSecurityContractVersion,
+			ID:              id, Kind: kind, Method: protocolMethod, PathPattern: path, Audience: domain.UsageAudience,
+			ExactPermission: protocol.ManagementPermission{Resource: capability[:separator], Action: capability[separator+1:]},
+			Assurance: protocol.ManagementAssurancePolicy{
+				MinimumACR: managementMinimumACR, ReauthorizationRequired: write,
+			},
+			CredentialMode:         protocol.ManagementCredentialBearerOnly,
+			CORS:                   protocol.ManagementCORSPolicy{Mode: protocol.ManagementCORSExactOrigins, RequireOrigin: write},
+			CSRF:                   protocol.ManagementCSRFNotApplicableBearerOnly,
+			AllowedQueryParameters: managementQueryParameters(resource),
+			Body:                   body,
+			Idempotency:            idempotency,
+			RateLimit:              protocol.ManagementRateLimitPolicy{MaximumRequests: maximumRequests, WindowSeconds: 60},
+			Audit:                  protocol.ManagementAuditPolicy{SuccessEvent: id + ".succeeded", RejectionEvent: "usage.management.rejected"},
+		},
+		Capability: capability, Scope: scope, Resource: resource,
+		RateLimitScope: domain.ManagementRateLimitScopeTenantUserEndpoint,
+	}
+}
+
+func managementQueryParameters(resource string) []string {
+	switch resource {
+	case "overview":
+		return []string{"from_ms", "to_ms"}
+	case "invocations", "ledger":
+		return []string{"cursor", "from_ms", "limit", "to_ms"}
+	case "policies":
+		return []string{"cursor", "limit"}
+	default:
+		return []string{}
+	}
+}
+
+func managementFields(id string) []protocol.ManagementFieldPolicy {
+	field := func(pointer string, kind protocol.ManagementContentKind, required bool, maximum uint64) protocol.ManagementFieldPolicy {
+		minimum := uint64(0)
+		if required {
+			minimum = 1
+		}
+		return protocol.ManagementFieldPolicy{
+			JSONPointer: pointer, Kind: kind, Required: required, MinimumBytes: minimum, MaximumBytes: maximum,
+		}
+	}
+	enumeration := func(pointer string, values ...string) protocol.ManagementFieldPolicy {
+		value := field(pointer, protocol.ManagementContentEnum, true, 64)
+		value.AllowedValues = append([]string(nil), values...)
+		return value
+	}
+	switch id {
+	case "usage.policy.create":
+		return []protocol.ManagementFieldPolicy{
+			field("/policy_id", protocol.ManagementContentOpaqueID, true, 191),
+			enumeration("/scope_type", string(domain.ScopeTenant), string(domain.ScopeUser)),
+			field("/subject_id", protocol.ManagementContentOpaqueID, false, 191),
+			enumeration("/period", "daily", "monthly"),
+		}
+	case "usage.policy.update":
+		return []protocol.ManagementFieldPolicy{
+			field("/policy_id", protocol.ManagementContentOpaqueID, true, 191),
+			enumeration("/status", "active", "disabled"),
+		}
+	case "usage.credit.adjust":
+		return []protocol.ManagementFieldPolicy{
+			field("/adjustment_id", protocol.ManagementContentOpaqueID, true, 191),
+			field("/policy_id", protocol.ManagementContentOpaqueID, true, 191),
+			field("/reason", protocol.ManagementContentPlainText, true, 256),
+		}
+	default:
+		return []protocol.ManagementFieldPolicy{}
+	}
+}
+
+func buildManagementEndpointPolicies(origins []string) ([]ManagementEndpointPolicy, error) {
+	values := cloneManagementEndpointPolicies(managementEndpointPolicyTemplates)
+	securityPolicies := make([]protocol.ManagementEndpointSecurityPolicy, len(values))
+	for index := range values {
+		values[index].CORS.AllowedOrigins = append([]string(nil), origins...)
+		securityPolicies[index] = values[index].ManagementEndpointSecurityPolicy
+	}
+	if err := (protocol.ManagementSecurityAPISchema{Policies: securityPolicies}).Validate(); err != nil {
+		return nil, errors.New("usage management endpoint security policies are invalid")
+	}
+	if err := validateManagementEndpointPolicies(values); err != nil {
+		return nil, err
+	}
+	return values, nil
 }
 
 func validateManagementEndpointPolicies(values []ManagementEndpointPolicy) error {
-	if len(values) == 0 {
-		return errors.New("usage management endpoint policies are required")
+	if len(values) != len(managementEndpointPolicyTemplates) {
+		return errors.New("usage management endpoint policies are incomplete")
 	}
-	ids, routes := map[string]struct{}{}, map[string]struct{}{}
 	for _, value := range values {
-		key := value.Method + " " + value.Path
+		permission := value.ExactPermission.Resource + "." + value.ExactPermission.Action
 		rateLimit := domain.ManagementRateLimitRequest{
 			TenantID: "tenant", UserID: "user", EndpointPolicy: value.ID,
-			Scope:           domain.ManagementRateLimitScopeTenantUserEndpoint,
-			MaximumRequests: value.MaximumRequests, WindowSeconds: value.WindowSeconds,
+			Scope: value.RateLimitScope, MaximumRequests: int64(value.RateLimit.MaximumRequests),
+			WindowSeconds: int64(value.RateLimit.WindowSeconds),
 		}
-		if !domain.ValidIdentity(value.ID) ||
-			!strings.HasPrefix(value.Path, ManagementBasePath+"/") ||
+		if value.Capability == "" || permission != value.Capability || value.Audience != domain.UsageAudience ||
 			(value.Scope != handlers.DataScopeOwn && value.Scope != handlers.DataScopeTenant) ||
-			rateLimit.Validate() != nil ||
-			!validManagementEndpointContract(value) {
+			rateLimit.Validate() != nil || !validManagementEndpointContract(value) {
 			return errors.New("usage management endpoint policy is invalid")
 		}
-		if _, duplicate := ids[value.ID]; duplicate {
-			return errors.New("usage management endpoint policy ID is duplicated")
-		}
-		if _, duplicate := routes[key]; duplicate {
-			return errors.New("usage management endpoint route is duplicated")
-		}
-		ids[value.ID], routes[key] = struct{}{}, struct{}{}
 	}
 	return nil
 }
 
 func validManagementEndpointContract(value ManagementEndpointPolicy) bool {
-	if !value.Write {
-		return value.Method == http.MethodGet && value.BodyLimit == 0 && value.AccessObject == "" && value.AccessAction == "" &&
-			(value.Scope != handlers.DataScopeOwn || value.Capability == domain.CapabilityOwnRead) &&
+	if value.Kind == protocol.ManagementEndpointRead {
+		return (value.Scope != handlers.DataScopeOwn || value.Capability == domain.CapabilityOwnRead) &&
 			(value.Scope != handlers.DataScopeTenant || value.Capability == domain.CapabilityTenantRead ||
 				value.Resource == "policies" && value.Capability == domain.CapabilityPolicyManage) &&
 			(value.Resource == "overview" || value.Resource == "invocations" || value.Resource == "ledger" || value.Resource == "policies")
 	}
-	if value.Method != http.MethodPost || value.Scope != handlers.DataScopeTenant || value.BodyLimit < 1 ||
-		!domain.ValidIdentity(value.AccessObject) || !domain.ValidIdentity(value.AccessAction) {
+	if value.Kind != protocol.ManagementEndpointWrite || value.Scope != handlers.DataScopeTenant {
 		return false
 	}
 	switch value.Resource {
 	case "policy_create", "policy_update":
-		return value.Capability == domain.CapabilityPolicyManage && value.AccessObject == "usage.policy" && value.AccessAction == "manage"
+		return value.Capability == domain.CapabilityPolicyManage
 	case "credit_adjust":
-		return value.Capability == domain.CapabilityCreditAdjust && value.AccessObject == "usage.credit" && value.AccessAction == "adjust"
+		return value.Capability == domain.CapabilityCreditAdjust
 	default:
 		return false
 	}
+}
+
+func cloneManagementEndpointPolicies(source []ManagementEndpointPolicy) []ManagementEndpointPolicy {
+	result := make([]ManagementEndpointPolicy, len(source))
+	for index, policy := range source {
+		policy.CORS.AllowedOrigins = append([]string(nil), policy.CORS.AllowedOrigins...)
+		policy.AllowedQueryParameters = append([]string(nil), policy.AllowedQueryParameters...)
+		policy.Body.Fields = append([]protocol.ManagementFieldPolicy(nil), policy.Body.Fields...)
+		for fieldIndex := range policy.Body.Fields {
+			field := &policy.Body.Fields[fieldIndex]
+			field.AllowedValues = append([]string(nil), field.AllowedValues...)
+		}
+		result[index] = policy
+	}
+	return result
 }

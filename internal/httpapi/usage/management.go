@@ -2,8 +2,6 @@ package usage
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -14,6 +12,8 @@ import (
 	identitymiddleware "github.com/domainry/domainry-identity-sdk/httpmiddleware"
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
 	handlers "github.com/domainry/praxis-llm-usage/internal/handlers/usageledger"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
+	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 )
 
 const defaultManagementPageLimit = 50
@@ -53,9 +53,7 @@ type managementHandler struct {
 	clock         handlers.Clock
 	rateLimiter   ManagementRateLimiter
 	auditor       ManagementSecurityAuditor
-	origins       managementOrigins
-	policies      map[string]ManagementEndpointPolicy
-	authenticated http.Handler
+	transport     http.Handler
 }
 
 func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
@@ -63,75 +61,69 @@ func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
 		dependencies.Clock == nil || dependencies.RateLimiter == nil || dependencies.Auditor == nil {
 		return nil, errors.New("usage management dependencies are required")
 	}
-	if err := validateManagementEndpointPolicies(managementEndpointPolicies); err != nil {
-		return nil, err
-	}
-	origins, err := newManagementOrigins(dependencies.AllowedOrigins, dependencies.Development)
+	origins, err := buildManagementOrigins(dependencies.AllowedOrigins, dependencies.Development)
 	if err != nil {
 		return nil, err
 	}
-	identity, err := identitymiddleware.New(
-		dependencies.Authenticator,
-		identitymiddleware.WithErrorWriter(writeManagementIdentityError),
-	)
+	policies, err := buildManagementEndpointPolicies(origins)
 	if err != nil {
 		return nil, err
 	}
 	handler := &managementHandler{
 		application: dependencies.Application, authorization: dependencies.Authorization,
 		clock: dependencies.Clock, rateLimiter: dependencies.RateLimiter, auditor: dependencies.Auditor,
-		origins: origins, policies: make(map[string]ManagementEndpointPolicy, len(managementEndpointPolicies)),
 	}
-	router := http.NewServeMux()
-	for _, policy := range managementEndpointPolicies {
-		handler.policies[policy.Path] = policy
+	identity, err := identitymiddleware.New(
+		dependencies.Authenticator,
+		identitymiddleware.WithErrorWriter(handler.identityError),
+	)
+	if err != nil {
+		return nil, err
+	}
+	securityPolicies := make([]protocol.ManagementEndpointSecurityPolicy, len(policies))
+	for index, policy := range policies {
+		securityPolicies[index] = policy.ManagementEndpointSecurityPolicy
+	}
+	registry, err := managementhttp.New(managementhttp.Config{
+		Policies: securityPolicies,
+		Observe:  handler.observeTransportRejection,
+		Principal: func(ctx context.Context) managementhttp.PrincipalFacts {
+			principal, ok := identitysdk.PrincipalFromContext(ctx)
+			if !ok {
+				return managementhttp.PrincipalFacts{}
+			}
+			return managementhttp.PrincipalFacts{
+				TenantID: principal.TenantID, UserID: principal.UserID, AuthorizationRevision: principal.AuthorizationRevision,
+			}
+		},
+		Reject: writeManagementTransportRejection,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, policy := range policies {
 		endpointPolicy := policy
 		endpoint := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 			handler.serveEndpoint(response, request, endpointPolicy)
 		})
-		router.Handle(policy.Method+" "+policy.Path, identity.RequirePermission(policy.Capability, endpoint))
+		var secured http.Handler = identity.RequirePermission(policy.Capability, endpoint)
+		secured = identity.RequirePasswordChanged(secured)
+		secured = identity.Authenticate(secured)
+		secured = handler.requireManagementAccept(secured)
+		secured = handler.withManagementPolicy(policy, secured)
+		if err := registry.Handle(policy.ID, secured); err != nil {
+			return nil, err
+		}
 	}
-	handler.authenticated = identity.Authenticate(identity.RequirePasswordChanged(router))
+	handler.transport, err = registry.Handler()
+	if err != nil {
+		return nil, err
+	}
 	return handler, nil
 }
 
 func (handler *managementHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	setSecurityHeaders(response)
-	if request == nil || request.URL == nil {
-		writeManagementError(response, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	policy, knownPath := handler.policies[request.URL.Path]
-	originPresent, originAllowed := handler.origins.authorize(response, request)
-	if !originAllowed {
-		return
-	}
-	if request.Method == http.MethodOptions {
-		if !originPresent || !validateManagementPreflight(request, policy, knownPath) {
-			writeManagementError(response, http.StatusBadRequest, "invalid_preflight")
-			return
-		}
-		writeManagementPreflight(response, policy)
-		return
-	}
-	if !knownPath || request.Method != policy.Method {
-		writeManagementError(response, http.StatusNotFound, "not_found")
-		return
-	}
-	if policy.Write && !originPresent {
-		writeManagementError(response, http.StatusForbidden, "origin_required")
-		return
-	}
-	if status, valid := validateManagementRequestShape(request, policy); !valid {
-		if status == http.StatusUnauthorized {
-			response.Header().Set("WWW-Authenticate", "Bearer")
-			writeManagementError(response, status, "unauthorized")
-			return
-		}
-		writeManagementError(response, status, "invalid_request")
-		return
-	}
-	handler.authenticated.ServeHTTP(response, request)
+	handler.transport.ServeHTTP(response, request)
 }
 
 func (handler *managementHandler) serveEndpoint(response http.ResponseWriter, request *http.Request, policy ManagementEndpointPolicy) {
@@ -143,10 +135,10 @@ func (handler *managementHandler) serveEndpoint(response http.ResponseWriter, re
 	if !handler.allowRequest(response, request, policy, principal) {
 		return
 	}
-	if policy.Write && !handler.reauthorizeWrite(response, request, policy, principal) {
+	if policy.Kind == protocol.ManagementEndpointWrite && !handler.reauthorizeWrite(response, request, policy, principal) {
 		return
 	}
-	if policy.Write {
+	if policy.Kind == protocol.ManagementEndpointWrite {
 		handler.serveWrite(response, request, policy, principal)
 		return
 	}
@@ -225,8 +217,8 @@ func (handler *managementHandler) allowRequest(
 ) bool {
 	decision, err := handler.rateLimiter.AllowManagementRequest(request.Context(), domain.ManagementRateLimitRequest{
 		TenantID: principal.TenantID, UserID: principal.SubjectID, EndpointPolicy: policy.ID,
-		Scope:           domain.ManagementRateLimitScopeTenantUserEndpoint,
-		MaximumRequests: policy.MaximumRequests, WindowSeconds: policy.WindowSeconds,
+		Scope: policy.RateLimitScope, MaximumRequests: int64(policy.RateLimit.MaximumRequests),
+		WindowSeconds: int64(policy.RateLimit.WindowSeconds),
 	})
 	if err != nil || decision.Validate() != nil {
 		handler.auditRejection(request, policy, principal, "rate_limit_unavailable")
@@ -258,7 +250,7 @@ func (handler *managementHandler) reauthorizeWrite(
 	}
 	decision, err := handler.authorization.Reauthorize(request.Context(), identitysdk.DecisionRequest{
 		Identity: identity,
-		Access:   identitysdk.AccessRequest{ObjectKey: policy.AccessObject, Action: policy.AccessAction},
+		Access:   identitysdk.AccessRequest{ObjectKey: policy.ExactPermission.Resource, Action: policy.ExactPermission.Action},
 		Facts: identitysdk.ResourceFacts{
 			"tenant_id": principal.TenantID, "user_id": principal.SubjectID,
 			"authorization_revision": principal.AuthorizationRevision, "endpoint_policy": policy.ID,
@@ -269,8 +261,8 @@ func (handler *managementHandler) reauthorizeWrite(
 		writeManagementError(response, http.StatusServiceUnavailable, "identity_unavailable")
 		return false
 	}
-	if decision.UserID != principal.SubjectID || decision.ObjectKey != policy.AccessObject ||
-		decision.Action != policy.AccessAction || decision.FieldKey != "" || decision.RecordID != "" ||
+	if decision.UserID != principal.SubjectID || decision.ObjectKey != policy.ExactPermission.Resource ||
+		decision.Action != policy.ExactPermission.Action || decision.FieldKey != "" || decision.RecordID != "" ||
 		decision.AuthorizationRevision != principal.AuthorizationRevision {
 		handler.auditRejection(request, policy, principal, "reauthorization_decision_invalid")
 		writeManagementError(response, http.StatusServiceUnavailable, "identity_unavailable")
@@ -290,25 +282,17 @@ func (handler *managementHandler) auditRejection(
 	principal domain.ManagementPrincipal,
 	reason string,
 ) {
-	now := handler.clock.Now().UTC()
-	random := make([]byte, 32)
-	if _, err := rand.Read(random); now.IsZero() || err != nil {
-		return
-	}
 	originDigest := ""
 	if origins := request.Header.Values("Origin"); len(origins) == 1 {
 		originDigest = domain.Fingerprint(origins[0])
 	}
-	event := domain.ManagementSecurityEvent{
-		EventID: hex.EncodeToString(random), Event: domain.ManagementSecurityEventRejected,
+	handler.recordSecurityEvent(context.WithoutCancel(request.Context()), domain.ManagementSecurityEvent{
+		Event:    domain.ManagementSecurityEventRejected,
 		TenantID: principal.TenantID, UserID: principal.SubjectID,
 		AuthorizationRevision: principal.AuthorizationRevision,
 		EndpointPolicy:        policy.ID, Method: request.Method, Reason: reason,
-		OriginDigest: originDigest, OccurredAt: now,
-	}
-	if event.Validate() == nil {
-		_ = handler.auditor.RecordManagementSecurityEvent(request.Context(), event)
-	}
+		OriginDigest: originDigest, OccurredAt: handler.clock.Now().UTC(),
+	})
 }
 
 func managementPrincipalFromRequest(request *http.Request, capability string) (domain.ManagementPrincipal, bool) {
@@ -462,19 +446,4 @@ func writeManagementDomainError(response http.ResponseWriter, err error) {
 	default:
 		writeManagementError(response, http.StatusServiceUnavailable, "unavailable")
 	}
-}
-
-func writeManagementIdentityError(response http.ResponseWriter, _ *http.Request, status int, code string) {
-	if status == http.StatusUnauthorized {
-		response.Header().Set("WWW-Authenticate", "Bearer")
-	}
-	if code == "auth.permission_denied" || code == "auth.password_change_required" {
-		writeManagementError(response, http.StatusForbidden, code)
-		return
-	}
-	if status == http.StatusServiceUnavailable {
-		writeManagementError(response, status, "identity_unavailable")
-		return
-	}
-	writeManagementError(response, status, "unauthorized")
 }

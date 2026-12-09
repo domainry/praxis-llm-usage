@@ -15,7 +15,34 @@ import (
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
 	handlers "github.com/domainry/praxis-llm-usage/internal/handlers/usageledger"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
 )
+
+func TestManagementEndpointPoliciesExecuteFormalSecurityContract(t *testing.T) {
+	policies, err := buildManagementEndpointPolicies([]string{"https://console.example.test"})
+	if err != nil || len(policies) != 10 {
+		t.Fatalf("policies=%d error=%v", len(policies), err)
+	}
+	for _, policy := range policies {
+		if policy.CredentialMode != protocol.ManagementCredentialBearerOnly || policy.CSRF != protocol.ManagementCSRFNotApplicableBearerOnly ||
+			policy.RateLimitScope != domain.ManagementRateLimitScopeTenantUserEndpoint || policy.RateLimit.MaximumRequests == 0 {
+			t.Fatalf("incomplete policy: %#v", policy)
+		}
+		if policy.Kind == protocol.ManagementEndpointWrite &&
+			(!policy.CORS.RequireOrigin || policy.Idempotency != protocol.ManagementIdempotencyRequired || !policy.Assurance.ReauthorizationRequired) {
+			t.Fatalf("incomplete mutation policy: %#v", policy)
+		}
+		if policy.ID == "usage.credit.adjust" {
+			foundReason := false
+			for _, field := range policy.Body.Fields {
+				foundReason = foundReason || field.JSONPointer == "/reason" && field.Kind == protocol.ManagementContentPlainText && field.Required
+			}
+			if !foundReason {
+				t.Fatalf("adjustment reason is not declared PlainText: %#v", policy)
+			}
+		}
+	}
+}
 
 func TestManagementOwnOverviewDerivesScopeAndMinimizesProjection(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -130,6 +157,14 @@ func TestManagementRejectsAmbiguousCredentialsAndNonHumanPrincipal(t *testing.T)
 		t.Fatalf("ambiguous credential status=%d body=%s", ambiguousResponse.Code, ambiguousResponse.Body.String())
 	}
 
+	ambientCookie := managementRequest(http.MethodGet, path)
+	ambientCookie.Header.Set("Cookie", "session=ambient")
+	ambientCookieResponse := httptest.NewRecorder()
+	handler.ServeHTTP(ambientCookieResponse, ambientCookie)
+	if ambientCookieResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("ambient cookie status=%d body=%s", ambientCookieResponse.Code, ambientCookieResponse.Body.String())
+	}
+
 	workloadPrincipal := principal
 	workloadPrincipal.Workload = &identitysdk.WorkflowWorkloadPrincipalContext{WorkflowKey: "workflow-a"}
 	workloadHandler := newManagementTestHandler(t, workloadPrincipal, application, nil)
@@ -206,7 +241,7 @@ func TestManagementCORSIsExactAndCredentialFree(t *testing.T) {
 	badPreflight.Header.Set("Access-Control-Request-Headers", "Authorization, X-Tenant-ID")
 	badPreflightResponse := httptest.NewRecorder()
 	handler.ServeHTTP(badPreflightResponse, badPreflight)
-	if badPreflightResponse.Code != http.StatusBadRequest {
+	if badPreflightResponse.Code != http.StatusForbidden {
 		t.Fatalf("bad preflight status=%d", badPreflightResponse.Code)
 	}
 }
@@ -377,7 +412,7 @@ func TestManagementWritePreflightRequiresExactHeaders(t *testing.T) {
 	request.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type")
 	badResponse := httptest.NewRecorder()
 	handler.ServeHTTP(badResponse, request)
-	if badResponse.Code != http.StatusBadRequest {
+	if badResponse.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s", badResponse.Code, badResponse.Body.String())
 	}
 }
@@ -553,6 +588,9 @@ func managementTestDependencies(
 	application *managementApplicationStub,
 	origins []string,
 ) ManagementDependencies {
+	if len(origins) == 0 {
+		origins = []string{"https://console.example.test"}
+	}
 	return ManagementDependencies{
 		Authenticator: authenticator, Authorization: &managementAuthorizationStub{}, Application: application,
 		Clock: managementClock{}, RateLimiter: &managementRateLimiterStub{}, Auditor: &managementAuditorStub{},
