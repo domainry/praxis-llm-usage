@@ -2,6 +2,7 @@ package usageledger
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 
@@ -86,6 +87,11 @@ func TestPolicyUpdateUsesExpectedRevisionAndOnlyAffectsFutureAccounts(t *testing
 		PolicyID: "policy-tenant", ExpectedRevision: 1, BaseCreditUnits: 250, Status: "active",
 	}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("changed actor replay error=%v", err)
+	}
+	if _, _, err := application.UpdatePolicy(t.Context(), principal, UpdatePolicyCommand{
+		PolicyID: "policy-tenant", ExpectedRevision: math.MaxInt64, BaseCreditUnits: 250, Status: "active",
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("overflow revision error=%v", err)
 	}
 }
 

@@ -1,8 +1,10 @@
 package usage
 
 import (
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
 	handlers "github.com/domainry/praxis-llm-usage/internal/handlers/usageledger"
@@ -18,10 +20,9 @@ type createPolicyRequest struct {
 }
 
 type updatePolicyRequest struct {
-	PolicyID         string `json:"policy_id"`
-	ExpectedRevision int64  `json:"expected_revision"`
-	BaseCreditUnits  int64  `json:"base_credit_units"`
-	Status           string `json:"status"`
+	PolicyID        string `json:"policy_id"`
+	BaseCreditUnits int64  `json:"base_credit_units"`
+	Status          string `json:"status"`
 }
 
 type adjustCreditsRequest struct {
@@ -110,7 +111,7 @@ func (handler *managementHandler) serveCreatePolicy(
 	if replayed {
 		status = http.StatusOK
 	}
-	writeManagementJSON(response, status, newPolicyWriteResponse(result, replayed))
+	writeVersionedManagementJSON(response, status, newPolicyWriteResponse(result, replayed), result.Revision, replayed)
 }
 
 func (handler *managementHandler) serveUpdatePolicy(
@@ -120,21 +121,43 @@ func (handler *managementHandler) serveUpdatePolicy(
 	principal domain.ManagementPrincipal,
 ) {
 	var input updatePolicyRequest
-	if !handler.decodeManagementInput(request, policy, principal, &input) || !domain.ValidIdentity(input.PolicyID) ||
-		input.ExpectedRevision < 1 || input.BaseCreditUnits < 1 || input.Status != "active" && input.Status != "disabled" ||
-		request.Header.Get("Idempotency-Key") != input.PolicyID+":revision:"+strconv.FormatInt(input.ExpectedRevision, 10) {
+	expectedRevision, revisionErr := expectedPolicyRevision(request)
+	if revisionErr != nil || !handler.decodeManagementInput(request, policy, principal, &input) || !domain.ValidIdentity(input.PolicyID) ||
+		input.BaseCreditUnits < 1 || input.Status != "active" && input.Status != "disabled" ||
+		request.Header.Get("Idempotency-Key") != input.PolicyID+":revision:"+strconv.FormatInt(expectedRevision, 10) {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
 		return
 	}
 	result, replayed, err := handler.application.UpdatePolicy(request.Context(), principal, handlers.UpdatePolicyCommand{
-		PolicyID: input.PolicyID, ExpectedRevision: input.ExpectedRevision,
+		PolicyID: input.PolicyID, ExpectedRevision: expectedRevision,
 		BaseCreditUnits: input.BaseCreditUnits, Status: input.Status,
 	})
 	if err != nil {
 		writeManagementDomainError(response, err)
 		return
 	}
-	writeManagementJSON(response, http.StatusOK, newPolicyWriteResponse(result, replayed))
+	writeVersionedManagementJSON(response, http.StatusOK, newPolicyWriteResponse(result, replayed), result.Revision, replayed)
+}
+
+func expectedPolicyRevision(request *http.Request) (int64, error) {
+	values := request.Header.Values("If-Match")
+	if len(values) != 1 {
+		return 0, domain.ErrInvalid
+	}
+	raw := strings.TrimSpace(values[0])
+	if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0, domain.ErrInvalid
+	}
+	token := raw[1 : len(raw)-1]
+	value, err := strconv.ParseInt(token, 10, 64)
+	if err != nil || value < 1 || value == math.MaxInt64 || strconv.FormatInt(value, 10) != token {
+		return 0, domain.ErrInvalid
+	}
+	return value, nil
+}
+
+func revisionETag(revision int64) string {
+	return `"` + strconv.FormatInt(revision, 10) + `"`
 }
 
 func (handler *managementHandler) serveAdjustCredits(

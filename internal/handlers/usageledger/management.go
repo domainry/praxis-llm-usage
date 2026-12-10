@@ -3,6 +3,7 @@ package usageledger
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -131,7 +132,7 @@ func UpdatePolicy(
 ) (domain.Policy, bool, error) {
 	command = command.normalize()
 	if ctx == nil || capabilities == nil || clock == nil || principal.Validate(domain.CapabilityPolicyManage) != nil ||
-		!domain.ValidIdentity(command.PolicyID) || command.ExpectedRevision < 1 || command.BaseCreditUnits < 1 ||
+		!domain.ValidIdentity(command.PolicyID) || command.ExpectedRevision < 1 || command.ExpectedRevision == math.MaxInt64 || command.BaseCreditUnits < 1 ||
 		(command.Status != "active" && command.Status != "disabled") {
 		return domain.Policy{}, false, domain.ErrForbidden
 	}

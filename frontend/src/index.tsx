@@ -5,7 +5,7 @@ import { UsagePage } from "./UsagePage";
 import { PolicyPage } from "./PolicyPage";
 import { assertHost, usageCapabilities, usageManagementCapabilities, type MountedPraxisUsageModule, type PraxisUsageHost, type UsageScope } from "./contracts";
 
-const styleMarker = "praxis-llm-usage-module-v0.1.0";
+const styleMarker = "praxis-llm-usage-module-v0.2.0";
 let mountCount = 0;
 
 type Mount = (container: HTMLElement, host: PraxisUsageHost) => MountedPraxisUsageModule;
@@ -83,7 +83,7 @@ function ensureStyles(): void {
 window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({
   moduleKey: "praxis-llm-usage",
   ownerService: "praxis-llm-usage",
-  version: "0.1.0",
+  version: "0.2.0",
   exports: { mountPraxisUsageOwnModule, mountPraxisUsageTenantModule, mountPraxisUsagePolicyModule },
 });
 

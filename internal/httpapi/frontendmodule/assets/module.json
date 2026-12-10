@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-llm-usage",
   "owner_service": "praxis-llm-usage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.1.0/praxis-llm-usage-module.v0.1.0.js",
-  "content_digest_sha256": "5543233e1cf1d9e0df2fa45d7edb5549824b1a87e9cf05a4f0afaec867e43422",
-  "integrity": "sha256-VUMjPhzx2eDfL6RdfttVSYJLGofpzwWk8K+uyGfkNCI=",
+  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.2.0/praxis-llm-usage-module.v0.2.0.js",
+  "content_digest_sha256": "26487c985a8817992d70af25fde92cfcf419fc5e0b0f4d053d8c1b5140d75ad2",
+  "integrity": "sha256-Jkh8mFqIF5ktcK8l/eks/PQZ/F4LD00FPYwbUUDXWtI=",
   "routes": [
     {
       "path": "/usage/me",
@@ -83,7 +83,8 @@
       "methods": [
         "GET",
         "POST"
-      ]
+      ],
+      "browser_session_path": "/api/usage/v1/auth"
     }
   ],
   "locales": [

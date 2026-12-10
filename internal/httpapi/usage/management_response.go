@@ -212,3 +212,16 @@ func writeManagementJSON(response http.ResponseWriter, status int, value any) {
 	response.WriteHeader(status)
 	_ = json.NewEncoder(response).Encode(value)
 }
+
+func writeVersionedManagementJSON(response http.ResponseWriter, status int, value any, revision int64, replayed bool) {
+	if revision < 1 {
+		writeManagementError(response, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	response.Header().Set("ETag", revisionETag(revision))
+	response.Header().Set("Access-Control-Expose-Headers", "ETag, Idempotency-Replayed")
+	if replayed {
+		response.Header().Set("Idempotency-Replayed", "true")
+	}
+	writeManagementJSON(response, status, value)
+}

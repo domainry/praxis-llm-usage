@@ -52,20 +52,22 @@ const host: PraxisUsageHost = {
         status: "active", revision: 1,
       };
       policies = [created, ...policies];
-      return json({ ...created, replayed: false }, 201);
+      return json({ ...created, replayed: false }, 201, created.revision);
     }
     if (input.path.endsWith("/tenant/policies/update")) {
       const policyID = stringField(body, "policy_id");
       const existing = policies.find((policy) => policy.policy_id === policyID);
       if (!existing) return json({ code: "not_found" }, 404);
+      const expectedRevision = requestRevision(input.init?.headers);
+      if (expectedRevision !== existing.revision) return json({ code: "conflict" }, 409);
       const updated: PreviewPolicy = {
         ...existing,
         base_credit_units: numberField(body, "base_credit_units"),
         status: enumField(body, "status", ["active", "disabled"]),
-        revision: numberField(body, "expected_revision") + 1,
+        revision: expectedRevision + 1,
       };
       policies = policies.map((policy) => policy.policy_id === policyID ? updated : policy);
-      return json({ ...updated, replayed: false });
+      return json({ ...updated, replayed: false }, 200, updated.revision);
     }
     if (input.path.endsWith("/tenant/credit-adjustments")) return json({ adjustment_id: stringField(body, "adjustment_id"), replayed: false }, 201);
     return json({ code: "not_found" }, 404);
@@ -89,8 +91,15 @@ try {
   container.replaceChildren(denied);
 }
 
-function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+function json(value: unknown, status = 200, revision?: number): Response {
+  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json", ...(revision === undefined ? {} : { ETag: `"${revision}"` }) } });
+}
+
+function requestRevision(headers?: HeadersInit): number {
+  const raw = new Headers(headers).get("If-Match");
+  if (raw === null || !/^"[1-9][0-9]*"$/.test(raw)) return 0;
+  const revision = Number(raw.slice(1, -1));
+  return Number.isSafeInteger(revision) ? revision : 0;
 }
 
 function pending(signal?: AbortSignal | null): Promise<Response> {

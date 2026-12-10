@@ -11,7 +11,7 @@ Binary 始终只监听 `31941`，开放 `GET /live`、`GET /ready`、版本固�
 - `GET /api/usage-management/v1/me/{overview,invocations,ledger}`：普通用户只读取自己的 User-scoped Account、Invocation 和 Ledger 投影；不会混入 Tenant-shared Account，也不返回 User ID 或 Provider Cost。
 - `GET /api/usage-management/v1/tenant/{overview,invocations,ledger}`：持有 `usage.tenant.read` 的租户管理员读取其已认证 Principal 所属租户，不接受 Query、Header 或 Body 自报 Tenant。
 - `GET /api/usage-management/v1/tenant/policies`：持有 `usage.policy.manage` 的管理员读取当前租户的 Policy Keyset Page；响应不返回 Tenant ID。
-- `POST /api/usage-management/v1/tenant/policies/{create,update}`：创建或按 Expected Revision 更新 Policy；创建幂等键等于 Policy ID，更新幂等键固定为 `policy_id:revision:expected_revision`。成功变更与包含 Actor、Authorization Revision、命令摘要和结果摘要的不可变 Policy Change 在同一事务提交。
+- `POST /api/usage-management/v1/tenant/policies/{create,update}`：创建或按强 `If-Match` Expected Revision 更新 Policy；版本不进入 JSON，创建幂等键等于 Policy ID，更新幂等键固定为 `policy_id:revision:expected_revision`。成功变更与包含 Actor、Authorization Revision、命令摘要和结果摘要的不可变 Policy Change 在同一事务提交。
 - `POST /api/usage-management/v1/tenant/credit-adjustments`：持有 `usage.credit.adjust` 的管理员对当前周期执行有原因、有 Actor/Authorization Revision 的原子额度调整；幂等键等于 Adjustment ID。
 - 所有查询要求 `from_ms` 和 `to_ms`，时间窗不超过 366 天；列表使用 `limit` 和绑定 Scope、Resource、时间窗的不可跨接口复用 Cursor。Console 只能展示这些投影，不能自行计算余额或费用。
 
@@ -23,8 +23,8 @@ Usage 管理界面由本仓库拥有、构建和测试，Console 只负责认证
 
 同一个 `31941` 端口始终提供以下不可变分发：
 
-- `GET /praxis/modules/praxis-llm-usage/0.1.0/module.json`：`no-store` 的严格 Source Module 描述符。
-- `GET|HEAD /praxis/modules/praxis-llm-usage/0.1.0/praxis-llm-usage-module.v0.1.0.js`：内容寻址、带 SHA-256/SRI、长期不可变缓存的浏览器模块。
+- `GET /praxis/modules/praxis-llm-usage/0.2.0/module.json`：`no-store` 的严格 Source Module 描述符。
+- `GET|HEAD /praxis/modules/praxis-llm-usage/0.2.0/praxis-llm-usage-module.v0.2.0.js`：内容寻址、带 SHA-256/SRI、长期不可变缓存的浏览器模块。
 - `/usage/me` 挂载 `mountPraxisUsageOwnModule`，要求 `usage.own.read`。
 - `/usage/tenant` 挂载 `mountPraxisUsageTenantModule`，要求 `usage.tenant.read`。
 - `/usage/policies` 挂载 `mountPraxisUsagePolicyModule`，要求 `usage.policy.manage`；额度调整按钮还要求 `usage.credit.adjust`。

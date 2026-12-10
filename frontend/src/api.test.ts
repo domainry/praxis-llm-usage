@@ -118,7 +118,7 @@ describe("Usage management response boundary", () => {
 				return new Response(JSON.stringify({
 					policy_id: "policy-a", scope_type: "tenant", period: "monthly",
 					base_credit_units: 100, status: "active", revision: 1, replayed: false,
-				}), { status: 201, headers: { "Content-Type": "application/json" } });
+				}), { status: 201, headers: { "Content-Type": "application/json", ETag: `"1"` } });
 			},
 		};
 		const result = await new UsagePolicyClient(host).create({ policyId: "policy-a", scopeType: "tenant", subjectId: "", period: "monthly", baseCreditUnits: 100 });
@@ -129,5 +129,26 @@ describe("Usage management response boundary", () => {
 		const body = String(captured?.init?.body);
 		assert.equal(body.includes("tenant_id"), false);
 		assert.equal(body.includes("user_id"), false);
+	});
+
+	it("puts the expected revision only in strong If-Match and validates the response ETag", async () => {
+		let captured: Parameters<PraxisUsageHost["request"]>[0] | undefined;
+		const host: PraxisUsageHost = {
+			locale: "en-US",
+			hasCapability: () => true,
+			async request(input) {
+				captured = input;
+				return new Response(JSON.stringify({
+					policy_id: "policy-a", scope_type: "tenant", period: "monthly",
+					base_credit_units: 250, status: "active", revision: 2, replayed: false,
+				}), { status: 200, headers: { "Content-Type": "application/json", ETag: `"2"` } });
+			},
+		};
+		const result = await new UsagePolicyClient(host).update({ policyId: "policy-a", expectedRevision: 1, baseCreditUnits: 250, status: "active" });
+		assert.equal(result.revision, 2);
+		const headers = new Headers(captured?.init?.headers);
+		assert.equal(headers.get("If-Match"), `"1"`);
+		assert.equal(headers.get("Idempotency-Key"), "policy-a:revision:1");
+		assert.equal(String(captured?.init?.body).includes("expected_revision"), false);
 	});
 });

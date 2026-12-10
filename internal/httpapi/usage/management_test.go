@@ -269,7 +269,8 @@ func TestManagementCreatePolicyUsesTrustedPrincipalAndOnlineAuthorization(t *tes
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusCreated {
+	if response.Code != http.StatusCreated || response.Header().Get("ETag") != `"1"` ||
+		response.Header().Get("Access-Control-Expose-Headers") != "ETag, Idempotency-Replayed" {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	if application.createPrincipal.TenantID != "tenant-a" || application.createPrincipal.SubjectID != "admin-a" ||
@@ -415,6 +416,17 @@ func TestManagementWritePreflightRequiresExactHeaders(t *testing.T) {
 	if badResponse.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s", badResponse.Code, badResponse.Body.String())
 	}
+
+	update := httptest.NewRequest(http.MethodOptions, ManagementBasePath+"/tenant/policies/update", nil)
+	update.Header.Set("Origin", "https://console.example.test")
+	update.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	update.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, Idempotency-Key, If-Match")
+	updateResponse := httptest.NewRecorder()
+	handler.ServeHTTP(updateResponse, update)
+	if updateResponse.Code != http.StatusNoContent ||
+		updateResponse.Header().Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, Idempotency-Key, If-Match" {
+		t.Fatalf("update status=%d headers=%v", updateResponse.Code, updateResponse.Header())
+	}
 }
 
 func TestManagementAdjustmentRejectsMarkupBeforeApplication(t *testing.T) {
@@ -449,11 +461,14 @@ func TestManagementUpdatePolicyBindsIdempotencyToExpectedRevision(t *testing.T) 
 		application,
 		[]string{"https://console.example.test"},
 	)
-	body := `{"policy_id":"policy-a","expected_revision":1,"base_credit_units":250,"status":"active"}`
+	body := `{"policy_id":"policy-a","base_credit_units":250,"status":"active"}`
 	request := managementWriteRequest(ManagementBasePath+"/tenant/policies/update", body, "policy-a:revision:1")
+	request.Header.Set("If-Match", `"1"`)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || application.updateCommand.ExpectedRevision != 1 ||
+		response.Header().Get("ETag") != `"2"` || response.Header().Get("Idempotency-Replayed") != "true" ||
+		response.Header().Get("Access-Control-Expose-Headers") != "ETag, Idempotency-Replayed" ||
 		!strings.Contains(response.Body.String(), `"replayed":true`) {
 		t.Fatalf("status=%d command=%#v body=%s", response.Code, application.updateCommand, response.Body.String())
 	}
@@ -463,6 +478,43 @@ func TestManagementUpdatePolicyBindsIdempotencyToExpectedRevision(t *testing.T) 
 	handler.ServeHTTP(badResponse, request)
 	if badResponse.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", badResponse.Code, badResponse.Body.String())
+	}
+}
+
+func TestManagementPolicyUpdateRequiresCanonicalStrongIfMatch(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		values []string
+		valid  bool
+	}{
+		{name: "valid", values: []string{`"12"`}, valid: true},
+		{name: "missing"},
+		{name: "weak", values: []string{`W/"12"`}},
+		{name: "unquoted", values: []string{"12"}},
+		{name: "leading zero", values: []string{`"012"`}},
+		{name: "zero", values: []string{`"0"`}},
+		{name: "increment overflow", values: []string{`"9223372036854775807"`}},
+		{name: "duplicate", values: []string{`"1"`, `"1"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/", nil)
+			for _, value := range test.values {
+				request.Header.Add("If-Match", value)
+			}
+			got, err := expectedPolicyRevision(request)
+			if test.valid && (err != nil || got != 12) {
+				t.Fatalf("revision=%d error=%v", got, err)
+			}
+			if !test.valid && !errors.Is(err, domain.ErrInvalid) {
+				t.Fatalf("revision=%d error=%v", got, err)
+			}
+		})
+	}
+
+	for _, policy := range managementEndpointPolicyTemplates {
+		if policy.ExpectedVersionRequired != (policy.ID == "usage.policy.update") {
+			t.Fatalf("policy=%s expected_version_required=%t", policy.ID, policy.ExpectedVersionRequired)
+		}
 	}
 }
 

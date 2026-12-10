@@ -186,10 +186,9 @@ export class UsagePolicyClient {
 	async update(input: UpdatePolicyInput, signal?: AbortSignal): Promise<UsagePolicy> {
 		return this.write("/tenant/policies/update", `${input.policyId}:revision:${input.expectedRevision}`, {
 			policy_id: input.policyId,
-			expected_revision: input.expectedRevision,
 			base_credit_units: input.baseCreditUnits,
 			status: input.status,
-		}, signal);
+		}, signal, input.expectedRevision);
 	}
 
 	async adjust(input: AdjustCreditsInput, signal?: AbortSignal): Promise<void> {
@@ -202,24 +201,40 @@ export class UsagePolicyClient {
 		await responseJSON(response);
 	}
 
-	private async write(path: string, idempotencyKey: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<UsagePolicy> {
-		const response = await this.rawWrite(path, idempotencyKey, body, signal);
-		return parsePolicy(await responseJSON(response), true);
+	private async write(path: string, idempotencyKey: string, body: Record<string, unknown>, signal?: AbortSignal, expectedRevision?: number): Promise<UsagePolicy> {
+		const response = await this.rawWrite(path, idempotencyKey, body, signal, expectedRevision);
+		const value = await responseJSON(response);
+		const revision = responseRevision(response);
+		const policy = parsePolicy(value, true);
+		if (policy.revision !== revision) invalidResponse();
+		return policy;
 	}
 
-	private rawWrite(path: string, idempotencyKey: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
-		if (!validIdentity(idempotencyKey)) throw new ApiFailure(400, "invalid_request");
+	private rawWrite(path: string, idempotencyKey: string, body: Record<string, unknown>, signal?: AbortSignal, expectedRevision?: number): Promise<Response> {
+		if (!validIdentity(idempotencyKey) || expectedRevision !== undefined && !positiveSafeInteger(expectedRevision)) throw new ApiFailure(400, "invalid_request");
 		return this.host.request({
 			audience: usageAudience,
 			path: `${basePath}${path}`,
 			init: {
 				method: "POST",
-				headers: { Accept: "application/json", "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+				headers: {
+					Accept: "application/json", "Content-Type": "application/json", "Idempotency-Key": idempotencyKey,
+					...(expectedRevision === undefined ? {} : { "If-Match": `"${expectedRevision}"` }),
+				},
 				body: JSON.stringify(body),
 				signal,
 			},
 		});
 	}
+}
+
+function responseRevision(response: Response): number {
+	const raw = response.headers.get("ETag");
+	if (raw === null || !/^"[1-9][0-9]*"$/.test(raw)) invalidResponse();
+	const token = raw.slice(1, -1);
+	const revision = Number(token);
+	if (!positiveSafeInteger(revision) || String(revision) !== token) invalidResponse();
+	return revision;
 }
 
 function parsePolicyPage(value: unknown): CursorPage<UsagePolicy> {
@@ -446,6 +461,10 @@ function safeInteger(value: unknown): value is number {
 
 function nonNegativeSafeInteger(value: unknown): value is number {
   return safeInteger(value) && value >= 0;
+}
+
+function positiveSafeInteger(value: unknown): value is number {
+	return nonNegativeSafeInteger(value) && value > 0;
 }
 
 function validMillis(value: unknown): value is number {
