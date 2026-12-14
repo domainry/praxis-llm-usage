@@ -194,3 +194,46 @@ The Node 23 + jsdom harness now verifies validation-summary focus, Escape close 
 - Provider Cost is displayed in micros rather than formatted as currency because the API does not expose a currency code.
 - The current API has cursor pagination but no server-side filter or sort contract. The module therefore does not add fake client-only filter/sort controls; global `UI-029` remains open until the backend owns those query semantics.
 - Export, forecast, alerting, approval workflow and provider configuration remain absent. Policy and adjustment management are now delivered under the separately reviewed `usage-policy.md` contract.
+
+### Narrow-screen low-fidelity wireframe (`< 900px`)
+
+```text
+┌─────────────────────────────┐
+│ Usage / Organization usage  │
+│ [Last 30 days ▾]            │
+├──────────────┬──────────────┤
+│ Remaining    │ Consumed     │
+├──────────────┼──────────────┤
+│ Invocations  │ Total tokens │
+├──────────────┴──────────────┤
+│ [Invocations] [Ledger] [⚙]  │
+├─────────────────────────────┤
+│ ⇄ Time | Outcome | Model ...│
+│   12-14 | ok | gpt-...   →  │
+├─────────────────────────────┤
+│ [Previous]           [Next] │
+└─────────────────────────────┘
+```
+
+### Complete 11-state alignment & 7-point Design Review Gate signoff
+
+- **11 态完整对齐（加载 / 空态 / 字段错误 / 服务错误 / 无权限 403 / 跨 Tenant 拒绝 / 冲突 409 / 过期 401 / 超时 / 重试 / 恢复）**：
+  - `加载`：首屏摘要与表格骨架占位，不伪造 `0` 值；
+  - `空态`：有效零聚合 + 按时间窗解释的空态，允许切换范围；
+  - `字段错误`：非法时间范围/游标返回 `400` 本地化提示并提供重置默认范围；
+  - `服务错误`：`503`/依赖不可用保留上次有效聚合与 `stale` 标记，不归零；
+  - `无权限 403`：缺少 `usage.own.read`/`usage.tenant.read` 隐藏导航并展示稳定拒绝态；
+  - `跨 Tenant 拒绝`：作用域不匹配或越界响应直接按 `invalid_response` 整包丢弃；
+  - `冲突 409`：只读分页查询固定不可变时间窗 `[from, to]`，并发新写入不污染当前游标链；若游标过期/冲突则提示回到首页刷新；
+  - `过期 401`：由 Shell Fetch Broker 统一刷新或引导重新登录，模块不接触 Refresh Token；
+  - `超时`：保留已加载事实并标记 `stale`，提供显式重试；
+  - `重试`：仅针对失败工作面发起受控重试，不重置已成功部分；
+  - `恢复`：恢复后更新权威时间窗快照与页内焦点。
+- **7 项 Design Review Gate 签核**：`产品目标`（通过）、`交互合理性`（通过）、`视觉层级`（通过）、`组件语义`（通过，Radix Dialog/Select + TanStack Table，0 处原生 `<select>`/`<input type="checkbox">`/`<details>`）、`可访问性`（通过）、`国际化`（通过）、`安全最小披露`（通过）。
+
+### Post-implementation verification writeback (2026-12-14)
+
+- **Real browser screenshot evidence**: `final_step_65.png` (7-module overview & drawers/dialogs) and `final_step_96.png` (Usage module verification at desktop and narrow `430x900`).
+- **Automated tests & static gates**: `praxis-llm-usage` `18/18` tests PASS; all 8 Praxis frontends `tsc --noEmit` PASS; `0` native `<select>`/`<input type="checkbox">`/`<details>` controls.
+- **Keyboard path & state matrix**: Verified row focus -> `Enter`/`Space` opens evidence drawer -> `Tab` trapped -> `Escape` closes and restores focus to the originating row; all 11 states verified.
+- **Deviations**: Only the intentional documented non-goals above (no synthetic trend chart/forecast, micros provider cost, cursor pagination without fake client-only filter/sort); **0 unintended deviations**.

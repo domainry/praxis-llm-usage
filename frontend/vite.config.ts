@@ -13,7 +13,7 @@ export default defineConfig({
       formats: ["es"],
       fileName: () => "praxis-llm-usage-module.v0.2.0.js",
     },
-    outDir: "../internal/httpapi/frontendmodule/assets",
+    outDir: "../backend/internal/httpapi/frontendmodule/assets",
     rollupOptions: {
       output: {
         inlineDynamicImports: true,

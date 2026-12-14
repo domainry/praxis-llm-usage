@@ -15,7 +15,7 @@ body { margin: 0; min-width: 320px; min-height: 100vh; }
 .preview-brand small { color: #6d7178; font-size: 12px; }
 .preview-tenant { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid #dfe2e6; border-radius: 8px; background: #fff; font-size: 13px; }
 .preview-tenant span { width: 25px; height: 25px; border-radius: 6px; background: #e5e7ea; }
-.preview-sidebar > p { margin: 14px 10px 0; color: #959aa2; font-size: 11px; font-weight: 650; text-transform: uppercase; }
+.preview-sidebar > p { margin: 14px 10px 0; color: #959aa2; font-size: 12px; font-weight: 650; text-transform: uppercase; }
 .preview-sidebar nav { display: grid; gap: 3px; }
 .preview-sidebar a { padding: 9px 12px; border-radius: 7px; color: #44484f; font-size: 13px; text-decoration: none; }
 .preview-sidebar a[aria-current="page"] { color: #17191c; background: #e8ebef; font-weight: 650; }

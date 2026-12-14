@@ -15,7 +15,15 @@ Binary 始终只监听 `31941`，开放 `GET /live`、`GET /ready`、版本固�
 - `POST /api/usage-management/v1/tenant/credit-adjustments`：持有 `usage.credit.adjust` 的管理员对当前周期执行有原因、有 Actor/Authorization Revision 的原子额度调整；幂等键等于 Adjustment ID。
 - 所有查询要求 `from_ms` 和 `to_ms`，时间窗不超过 366 天；列表使用 `limit` 和绑定 Scope、Resource、时间窗的不可跨接口复用 Cursor。Console 只能展示这些投影，不能自行计算余额或费用。
 
-生产组合根从只读 Identity JWKS Trust Bundle 加载 `github.com/domainry/praxis-identity/serviceidentity` 本地验证器，并挂载 `/api/usage-service/v1/admissions` 与 `/api/usage-service/v1/settlements`。它只接受 `praxis-llm-gateway`、Workload-Key Assurance、最长五分钟 TTL、Audience `praxis-llm-usage`，以及每个端点唯一的 `usage.admit` 或 `usage.settle` Grant；Tenant 和 Authorization Revision 只能来自已验证 Principal。旧的静态 Bearer Caller、请求自报 Tenant、SQLite-only Handler、Caller 配置和旧 SDK 已物理删除，不能被重新装配。
+生产组合根从只读 Identity JWKS Trust Bundle 加载正式 `github.com/domainry/praxis-identity-sdk/serviceidentity` 本地验证器，并挂载 `/api/usage-service/v1/admissions` 与 `/api/usage-service/v1/settlements`。它只接受 `praxis-llm-gateway`、Workload-Key Assurance、最长五分钟 TTL、Audience `praxis-llm-usage`，以及每个端点唯一的 `usage.admit` 或 `usage.settle` Grant；Tenant 和 Authorization Revision 只能来自已验证 Principal。旧的静态 Bearer Caller、请求自报 Tenant、SQLite-only Handler、Caller 配置和旧 SDK 已物理删除，不能被重新装配。
+
+## Source Owner 监控
+
+同一个 `31941` 端口通过正式 `domainry-monitoring-sdk v0.2.10` 提供 `/metrics`、`/internal/monitoring/v2/descriptor` 和 `/internal/monitoring/v2/snapshot`。Descriptor 与租户 Snapshot 只接受 Application/Subject 为 `praxis-monitoring` 且唯一 Grant 为 `monitoring.snapshot/read` 的短期 Service Principal；安装级 `/metrics` 只接受 Application/Subject 为 `praxis-prometheus-scraper` 且唯一 Grant 为 `monitoring.metrics/read` 的短期 Service Principal。两条链路都要求 Audience `praxis-llm-usage`、Workload-Key Assurance 和最长五分三十秒，调用方不能互相复用身份或 Grant。Snapshot 的 Tenant 只从已验证 Principal 派生；Metrics 不把其 Principal Tenant 当成业务数据范围。Query、Body、Cookie、Origin、Forwarded、自报 Tenant/User/Organization/Authorization Revision、DPoP、Idempotency Key、浏览器 Fetch Context 和重复/歧义 Bearer全部拒绝，不开放 CORS。
+
+监控只发布五分钟封闭窗口内的低基数事实：Admit 操作、Settlement 操作、精确幂等冲突、持久化 Invocation 成败、已提交 Ledger Entry 数和 Usage Database 可用性。应用观察器以不可逆 Tenant Digest 索引最多 256 个独立桶，每个桶最多保存 2048 个 `{event_kind, occurred_at, successful}` 事件；租户 Snapshot 只读取自己的桶，安装级 Metrics 只合并这些无标识事件计数。租户 SQL Snapshot 的每个查询都带已验证 `tenant_id` 谓词；安装级 SQL 只聚合 Invocation Outcome 与已提交 Ledger Entry 数，不读取 Account、Balance、Policy、Credit Adjustment、Provider、Model、Token Evidence 或其他租户业务投影。Snapshot 和 OpenMetrics 都不包含 Tenant/User/Request/Model、Pricing、Token Evidence、Provider Reference、Authorization Revision、原始错误、Tenant Digest 或数据库连接信息。
+
+`usage.database_connections` 在租户 Snapshot 与安装级 Metrics 中都明确发布为 `not_configured`：当前连接池由多个 Tenant 共用，直接导出 `sql.DB.Stats()` 会形成共享活动侧信道，而且业务服务无法证明它等价于基础设施容量。真实连接池容量必须由 `praxis-monitoring` 以平台级基础设施身份观测，不能由业务 Source Owner 伪造。数据库查询失败时，Database Dependency 发布为 `unavailable`，依赖数据库的 Invocation/Ledger SLO 变为 `unknown`，原始 DSN 和错误链不会返回；失败的 Settlement/Ledger 写入由应用层 Settlement SLO 计入失败，只有已经原子提交的 Ledger Entry 才计入 Ledger Write。
 
 ## Source-owned 前端模块
 
@@ -80,36 +88,39 @@ npm run build
 ## 代码边界
 
 ```text
-cmd/runtime                              进程入口
-internal/domain/usageledger              纯领域值、准入和精确计价规则
-internal/handlers/usageledger            用例与动作级端口
-internal/runtimebindings/usageledger     多方言 SQL 适配
-internal/composition/databasehost        唯一 DB Host、Dialect/Profile、迁移协调器
-internal/composition/identityclient      发布版 Identity SDK 全局绑定与权限目录对账
-internal/composition/serviceprincipal   Praxis Service Principal 本地 JWKS 验证与精确 Grant 映射
-internal/httpapi/usage                    健康检查、Human 管理查询与 Service 数据面
-internal/httpapi/frontendmodule           严格描述符、不可变 JS 与同端口安全响应头
-internal/composition                     唯一组合根
-frontend                                 Usage 自有 React 模块、三语言、交互与合同测试
+backend/cmd/runtime                              进程入口
+backend/internal/domain/usageledger              纯领域值、准入和精确计价规则
+backend/internal/domain/usagemonitoring           有界租户事件事实和监控快照值
+backend/internal/handlers/usageledger            用例与动作级端口
+backend/internal/handlers/usagemonitoring         Domainry Monitoring Source Owner Provider
+backend/internal/runtimebindings/usageledger     多方言 SQL 适配
+backend/internal/composition/databasehost        唯一 DB Host、Dialect/Profile、迁移协调器
+backend/internal/composition/identityclient      发布版 Identity SDK 全局绑定与权限目录对账
+backend/internal/composition/serviceprincipal    Praxis Service Principal 本地 JWKS 验证与精确 Grant 映射
+backend/internal/httpapi/usage                    健康检查、Human 管理查询与 Service 数据面
+backend/internal/httpapi/usagemonitoring          同端口、Service Principal 限定的 Snapshot/Metrics
+backend/internal/httpapi/frontendmodule           严格描述符、不可变 JS 与同端口安全响应头
+backend/internal/composition                     唯一组合根
+frontend                                         Usage 自有 React 模块、三语言、交互与合同测试
 ```
 
 领域和 Handler 不依赖 HTTP、SQL、ORM 或具体 Driver。Handler 使用 `Admit`、`Settle`、`CreatePolicy`、`UpdatePolicy`、`AdjustCredits` 函数式用例和各自的 Typed Capability/Transaction 端口，不建立通用 Service/Manager/Repository 对象图；静态架构测试持续阻止这些依赖和对象图回流。组合根只打开一个 Host Database，并在服务 Ready 前完成归属迁移和新 SQL Store 初始化。
 
 ## 数据库配置
 
-- `DATABASE_DRIVER`：`sqlite|postgres|mysql|tidb`，默认 `sqlite`。
-- `APP_DB_PATH`：SQLite 文件，默认 `data/praxis-llm-usage.db`。
-- `DATABASE_DSN`：PostgreSQL/MySQL/TiDB DSN；SQLite 明确拒绝该值。
-- `DATABASE_SCHEMA`：可选 PostgreSQL Schema；SQLite/MySQL/TiDB 拒绝该值。
+- `DATABASE_DRIVER=postgres`
+- `DATABASE_DSN`：必填 PostgreSQL DSN。
+- `DATABASE_SCHEMA`：可选 PostgreSQL schema，默认 `public`。
 - `PRAXIS_LLM_USAGE_BIND_HOST`：监听地址，默认 `0.0.0.0`。
 - `PRAXIS_LLM_USAGE_MANAGEMENT_ENABLED`：`true|false`，默认 `false`；开启 Human 管理查询，不创建第二个端口。
 - `PRAXIS_LLM_USAGE_MANAGEMENT_ALLOWED_ORIGINS`：逗号分隔精确 Origin 白名单；管理面启用时必须非空且全部合法，否则拒绝启动。无 Origin 的服务端 GET 仍可用，浏览器写请求始终要求白名单 Origin。
 - `PRAXIS_LLM_USAGE_DEVELOPMENT`：`true|false`，默认 `false`；只用于允许 Loopback HTTP Identity Endpoint 与管理 Origin。
 - `PRAXIS_IDENTITY_RUNTIME_ISSUER`：Praxis Service Principal 的精确签发者。
 - `PRAXIS_IDENTITY_TRUST_BUNDLE_FILE`：Identity `/praxis/.well-known/jwks.json` 的只读绝对路径；文件必须通过安全文件边界加载并由部署系统原子轮换。
-- `IDENTITY_ENDPOINT`、`IDENTITY_ISSUER`、`IDENTITY_SERVICE_ACCESS_TOKEN`：管理查询启用时必填；`IDENTITY_TENANT_ID` 必须为空，因为 Usage 使用全局 Application Binding 并从每个 Human Principal 派生 Tenant。
+- `IDENTITY_ENDPOINT`、`IDENTITY_ISSUER`、`PRAXIS_IDENTITY_CATALOG_TENANT_ID` 以及 `IDENTITY_BROWSER_APPLICATION_CREDENTIAL` 或 `IDENTITY_BROWSER_APPLICATION_CREDENTIAL_FILE` 二选一：管理查询启用时必填。Browser Application Credential 只用于服务端建立全局 Identity Application Binding，不授予 Tenant 业务权限；每次 Human 管理请求仍从已验证 Principal 派生 Tenant、User、Capability 和 Authorization Revision。
+- `IDENTITY_SERVICE_ACCESS_TOKEN` 与 `IDENTITY_TENANT_ID` 是已退役的危险配置；任一非空都会让 Usage 拒绝启动，不能用静态 Service Token 或固定 Tenant 恢复旧调用路径。
 
-开发使用一个 SQLite 文件。生产数据库切换只发生在组合根，领域规则和 Handler 不按 Driver 分叉。
+开发和部署只通过 PostgreSQL 启动，连接配置属于组合根。
 
 ## 多数据库验证
 

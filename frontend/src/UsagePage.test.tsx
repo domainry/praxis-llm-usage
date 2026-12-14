@@ -89,6 +89,30 @@ describe("Usage source-owned work surface", () => {
     assert.equal(screen.queryByRole("dialog"), null);
   });
 
+  it("changes the date range via Radix Select and toggles columns via Radix Popover and Checkbox", async () => {
+    const requests: string[] = [];
+    render(<UsagePage host={hostFor("own", requests)} scope="own" />);
+    assert.equal(await screen.findByText("gpt-5").then(Boolean), true);
+    assert.equal(screen.queryByText("openai_responses"), null);
+
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    const protocolCheckbox = await screen.findByRole("checkbox", { name: "Protocol" });
+    assert.equal(protocolCheckbox.getAttribute("aria-checked"), "false");
+    fireEvent.click(protocolCheckbox);
+    assert.equal(await screen.findByText("openai_responses").then(Boolean), true);
+
+    const rangeTrigger = screen.getByRole("combobox", { name: "Time range" });
+    fireEvent.keyDown(rangeTrigger, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "Last 7 days" }));
+    await waitFor(() => {
+      const overviewRequests = requests.filter((path) => path.startsWith("/api/usage-management/v1/me/overview?"));
+      assert.ok(overviewRequests.length >= 2);
+      const latest = new URL(overviewRequests[overviewRequests.length - 1]!, "http://localhost");
+      const spanDays = Math.round((Number(latest.searchParams.get("to_ms")) - Number(latest.searchParams.get("from_ms"))) / (24 * 60 * 60 * 1000));
+      assert.equal(spanDays, 7);
+    });
+  });
+
   it("does not call the API when the exact route capability is missing", async () => {
     let calls = 0;
     const host: PraxisUsageHost = {

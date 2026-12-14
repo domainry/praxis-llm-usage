@@ -9,14 +9,16 @@ import { ChevronRight, Columns3, Database, ShieldCheck } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ApiFailure,
-  UsageClient,
+  getUsageOverview,
+  listUsageInvocations,
+  listUsageLedger,
   type CursorPage,
   type UsageInvocation,
   type UsageLedgerEntry,
   type UsageOverview,
   type UsageRange,
-} from "./api";
-import { Badge, Button, Dialog, DrawerContent, Select } from "./components/ui";
+} from "./project-client";
+import { Badge, Button, Checkbox, Dialog, DrawerContent, Popover, PopoverContent, PopoverTrigger, Select } from "./components/ui";
 import { usageCapabilities, type PraxisUsageHost, type UsageScope } from "./contracts";
 import { translator, type Translator } from "./i18n";
 
@@ -28,7 +30,6 @@ const initialNavigation = (): CursorNavigation => ({ pageIndex: 0, cursors: [und
 
 export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: UsageScope }) {
   const t = useMemo(() => translator(host.locale), [host.locale]);
-  const client = useMemo(() => new UsageClient(host, scope), [host, scope]);
   const [days, setDays] = useState(30);
   const [range, setRange] = useState<UsageRange>(() => rangeForDays(30));
   const [surface, setSurface] = useState<Surface>("invocations");
@@ -49,42 +50,42 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
     if (!authorized) return;
     const controller = new AbortController();
     setOverview((current) => ({ loading: true, value: current.value }));
-    void client.overview(range, controller.signal).then(
+    void getUsageOverview(host, scope, range, controller.signal).then(
       (value) => setOverview({ loading: false, value }),
       (error: unknown) => {
         if (!controller.signal.aborted) setOverview((current) => ({ loading: false, value: current.value, error: toFailure(error) }));
       },
     );
     return () => controller.abort();
-  }, [authorized, client, overviewAttempt, range]);
+  }, [authorized, host, scope, overviewAttempt, range]);
 
   useEffect(() => {
     if (!authorized || surface !== "invocations") return;
     const controller = new AbortController();
     setInvocations((current) => ({ loading: true, value: current.value }));
     const cursor = invocationNavigation.cursors[invocationNavigation.pageIndex];
-    void client.invocations(range, cursor, controller.signal).then(
+    void listUsageInvocations(host, scope, range, cursor, controller.signal).then(
       (value) => setInvocations({ loading: false, value }),
       (error: unknown) => {
         if (!controller.signal.aborted) setInvocations((current) => ({ loading: false, value: current.value, error: toFailure(error) }));
       },
     );
     return () => controller.abort();
-  }, [authorized, client, invocationAttempt, invocationNavigation, range, surface]);
+  }, [authorized, host, scope, invocationAttempt, invocationNavigation, range, surface]);
 
   useEffect(() => {
     if (!authorized || surface !== "ledger") return;
     const controller = new AbortController();
     setLedger((current) => ({ loading: true, value: current.value }));
     const cursor = ledgerNavigation.cursors[ledgerNavigation.pageIndex];
-    void client.ledger(range, cursor, controller.signal).then(
+    void listUsageLedger(host, scope, range, cursor, controller.signal).then(
       (value) => setLedger({ loading: false, value }),
       (error: unknown) => {
         if (!controller.signal.aborted) setLedger((current) => ({ loading: false, value: current.value, error: toFailure(error) }));
       },
     );
     return () => controller.abort();
-  }, [authorized, client, ledgerAttempt, ledgerNavigation, range, surface]);
+  }, [authorized, host, scope, ledgerAttempt, ledgerNavigation, range, surface]);
 
   if (!authorized) {
     return <main className="pu-page"><StateMessage kind="denied" message={t.text("permissionDenied")} /></main>;
@@ -118,11 +119,15 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
         </div>
         <label className="pu-range-control">
           <span>{t.text("rangeLabel")}</span>
-          <Select value={days} onChange={(event) => changeRange(Number(event.target.value))}>
-            <option value={7}>{t.text("range7")}</option>
-            <option value={30}>{t.text("range30")}</option>
-            <option value={90}>{t.text("range90")}</option>
-          </Select>
+          <Select
+            value={days}
+            onChange={(event) => changeRange(Number(event.target.value))}
+            options={[
+              { value: 7, label: t.text("range7") },
+              { value: 30, label: t.text("range30") },
+              { value: 90, label: t.text("range90") },
+            ]}
+          />
         </label>
       </header>
 
@@ -140,8 +145,8 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
       <section className="pu-workspace">
         <div className="pu-workspace-toolbar">
           <div className="pu-segment" role="tablist" aria-label={t.text("authorityTitle")}>
-            <button role="tab" aria-selected={surface === "invocations"} onClick={() => setSurface("invocations")}>{t.text("invocationsTab")}</button>
-            <button role="tab" aria-selected={surface === "ledger"} onClick={() => setSurface("ledger")}>{t.text("ledgerTab")}</button>
+            <Button variant="ghost" role="tab" aria-selected={surface === "invocations"} onClick={() => setSurface("invocations")}>{t.text("invocationsTab")}</Button>
+            <Button variant="ghost" role="tab" aria-selected={surface === "ledger"} onClick={() => setSurface("ledger")}>{t.text("ledgerTab")}</Button>
           </div>
           <span className="pu-source-note"><Database aria-hidden="true" size={14} />{t.text("authorityTitle")}</span>
         </div>
@@ -195,7 +200,7 @@ function OverviewStrip({ state, scope, t, onRetry }: { state: LoadState<UsageOve
   ];
   return <section className="pu-summary" aria-busy={state.loading}>
     {facts.map((fact) => <div className="pu-summary-item" key={fact.label}><span>{fact.label}</span><strong>{fact.value}</strong>{fact.note ? <small>{fact.note}</small> : null}</div>)}
-    {state.error ? <div className="pu-summary-warning" role="status">{failureMessage(t, state.error)} <button onClick={onRetry}>{t.text("retry")}</button></div> : null}
+    {state.error ? <div className="pu-summary-warning" role="status">{failureMessage(t, state.error)} <Button variant="ghost" onClick={onRetry}>{t.text("retry")}</Button></div> : null}
   </section>;
 }
 
@@ -294,15 +299,27 @@ function DataSurface<T>({ table, state, navigation, setNavigation, emptyMessage,
   return <>
     <div className="pu-table-actions">
       <span>{t.text("pageNumber", { page: navigation.pageIndex + 1 })}</span>
-      <details className="pu-columns">
-        <summary><Columns3 aria-hidden="true" size={15} />{t.text("columns")}</summary>
-        <div className="pu-columns-menu">
-          {table.getAllLeafColumns().filter((column) => column.getCanHide()).map((column) => <label key={column.id}>
-            <input type="checkbox" checked={column.getIsVisible()} onChange={column.getToggleVisibilityHandler()} />
-            {String(column.columnDef.header)}
-          </label>)}
-        </div>
-      </details>
+      <div className="pu-columns">
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button type="button" className="pu-columns-trigger">
+              <Columns3 aria-hidden="true" size={15} />
+              {t.text("columns")}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent className="pu-columns-menu" align="end">
+            {table.getAllLeafColumns().filter((column) => column.getCanHide()).map((column) => (
+              <label key={column.id}>
+                <Checkbox
+                  checked={column.getIsVisible()}
+                  onCheckedChange={(checked) => column.toggleVisibility(Boolean(checked))}
+                />
+                <span>{String(column.columnDef.header)}</span>
+              </label>
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
     </div>
     <div className="pu-table-boundary" aria-busy={state.loading}>
       <table className="pu-table">
@@ -327,7 +344,7 @@ function DataSurface<T>({ table, state, navigation, setNavigation, emptyMessage,
       </table>
       {state.loading && page ? <div className="pu-table-loading" role="status">{t.text("loading")}</div> : null}
     </div>
-    {state.error && page ? <div className="pu-inline-error" role="status">{failureMessage(t, state.error)} <button onClick={onRetry}>{t.text("retry")}</button></div> : null}
+    {state.error && page ? <div className="pu-inline-error" role="status">{failureMessage(t, state.error)} <Button variant="ghost" onClick={onRetry}>{t.text("retry")}</Button></div> : null}
     <div className="pu-pagination">
       <span>{t.text("pageNumber", { page: navigation.pageIndex + 1 })}</span>
       <div>

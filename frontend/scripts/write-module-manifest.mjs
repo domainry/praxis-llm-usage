@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const output = resolve(root, "../internal/httpapi/frontendmodule/assets");
+const output = resolve(root, "../backend/internal/httpapi/frontendmodule/assets");
 const entry = "praxis-llm-usage-module.v0.2.0.js";
 const moduleBasePath = "/praxis/modules/praxis-llm-usage/0.2.0";
 const bytes = await readFile(resolve(output, entry));

@@ -7,8 +7,12 @@ const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 describe("Usage visual contract", () => {
   it("keeps modal and drawer content above their shared overlay", () => {
     const overlay = numericDeclaration(".pu-overlay", "z-index");
-    assert.ok(numericDeclaration(".pu-modal", "z-index") > overlay);
-    assert.ok(numericDeclaration(".pu-drawer", "z-index") > overlay);
+    const modal = numericDeclaration(".pu-modal", "z-index");
+    const drawer = numericDeclaration(".pu-drawer", "z-index");
+    assert.ok(modal > overlay);
+    assert.ok(drawer > overlay);
+    assert.ok(numericDeclaration(".pu-select-content", "z-index") > Math.max(modal, drawer));
+    assert.ok(numericDeclaration(".pu-popover", "z-index") > Math.max(modal, drawer));
   });
 
   it("defines every module-scoped CSS custom property it consumes", () => {
