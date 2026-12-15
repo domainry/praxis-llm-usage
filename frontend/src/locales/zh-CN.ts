@@ -110,6 +110,8 @@ export const zhCN = {
 	policyId: "策略 ID",
 	scope: "范围",
 	scopeTenant: "组织",
+	scopeOrgUnit: "部门",
+	scopeRole: "角色",
 	scopeUser: "用户",
 	subjectId: "适用成员",
 	period: "周期",

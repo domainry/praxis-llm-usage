@@ -8,6 +8,7 @@ import {
 	listUsagePolicies,
 	updateUsagePolicy,
 	type CreatePolicyInput,
+	type PolicyScopeType,
 	type UsagePolicy,
 } from "./project-client";
 import { Badge, Button, Dialog, Input, ModalContent, RowActions, Select, Textarea, type RowActionItem } from "./components/ui";
@@ -79,7 +80,10 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 
 	const columns = useMemo<Array<ColumnDef<UsagePolicy>>>(() => [
 		{ accessorKey: "policyId", header: t.text("policyId"), cell: ({ row }) => <code>{row.original.policyId}</code> },
-		{ id: "scope", header: t.text("scope"), cell: ({ row }) => <span className="pu-primary-cell"><strong>{t.text(row.original.scopeType === "tenant" ? "scopeTenant" : "scopeUser")}</strong>{row.original.subjectId ? <small>{row.original.subjectId}</small> : null}</span> },
+		{ id: "scope", header: t.text("scope"), cell: ({ row }) => {
+			const labelKey = row.original.scopeType === "tenant" ? "scopeTenant" : row.original.scopeType === "organization" ? "scopeOrgUnit" : row.original.scopeType === "role" ? "scopeRole" : "scopeUser";
+			return <span className="pu-primary-cell"><strong>{t.text(labelKey)}</strong>{row.original.subjectId ? <small>{row.original.subjectId}</small> : null}</span>;
+		} },
 		{ id: "period", header: t.text("period"), cell: ({ row }) => t.text(row.original.period === "daily" ? "periodDaily" : "periodMonthly") },
 		{ accessorKey: "baseCreditUnits", header: t.text("baseCredits"), cell: ({ row }) => t.number(row.original.baseCreditUnits) },
 		{ id: "status", header: t.text("status"), cell: ({ row }) => <Badge tone={row.original.status === "active" ? "success" : "neutral"}>{t.text(row.original.status === "active" ? "statusActive" : "statusDisabled")}</Badge> },
@@ -194,9 +198,9 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 		<form className="pu-form" noValidate onSubmit={submit}>
 			<FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
 			<label>{t.text("policyId")}<Input name="policyId" disabled={Boolean(policy)} autoFocus={!policy} value={values.policyId} onChange={(event) => setValues({ ...values, policyId: event.target.value })} />{errors.policyId ? <small className="pu-field-error">{errors.policyId}</small> : null}</label>
-			<div className="pu-form-grid"><label>{t.text("scope")}<Select disabled={Boolean(policy)} value={values.scopeType} onChange={(event) => setValues({ ...values, scopeType: event.target.value as "tenant" | "user", subjectId: "" })} options={[{ value: "tenant", label: t.text("scopeTenant") }, { value: "user", label: t.text("scopeUser") }]} /></label>
+			<div className="pu-form-grid"><label>{t.text("scope")}<Select disabled={Boolean(policy)} value={values.scopeType} onChange={(event) => setValues({ ...values, scopeType: event.target.value as PolicyScopeType, subjectId: "" })} options={[{ value: "tenant", label: t.text("scopeTenant") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} /></label>
 			<label>{t.text("period")}<Select disabled={Boolean(policy)} value={values.period} onChange={(event) => setValues({ ...values, period: event.target.value as "daily" | "monthly" })} options={[{ value: "daily", label: t.text("periodDaily") }, { value: "monthly", label: t.text("periodMonthly") }]} /></label></div>
-			{values.scopeType === "user" ? <label>{t.text("subjectId")}{!policy && host.choices?.members ? <praxis-choice config={{ label: t.text("subjectId"), value: values.subjectId, load: host.choices.members,
+			{values.scopeType !== "tenant" ? <label>{t.text("subjectId")}{!policy && values.scopeType === "user" && host.choices?.members ? <praxis-choice config={{ label: t.text("subjectId"), value: values.subjectId, load: host.choices.members,
         onPick: subjectId => setValues({ ...values, subjectId }) }} /> : <Input disabled={Boolean(policy)} value={values.subjectId} onChange={(event) => setValues({ ...values, subjectId: event.target.value })} />}{errors.subjectId ? <small className="pu-field-error">{errors.subjectId}</small> : null}</label> : null}
 			<label>{t.text("baseCredits")}<Input inputMode="numeric" value={values.baseCreditUnits || ""} onChange={(event) => setValues({ ...values, baseCreditUnits: Number(event.target.value) })} />{errors.baseCreditUnits ? <small className="pu-field-error">{errors.baseCreditUnits}</small> : null}</label>
 			{policy ? <label>{t.text("status")}<Select value={status} onChange={(event) => setStatus(event.target.value as "active" | "disabled")} options={[{ value: "active", label: t.text("statusActive") }, { value: "disabled", label: t.text("statusDisabled") }]} /></label> : null}
@@ -248,7 +252,7 @@ const FormErrorSummary = React.forwardRef<HTMLDivElement, { errors: FieldErrors;
 function validatePolicy(value: CreatePolicyInput, t: Translator): FieldErrors {
 	const errors: FieldErrors = {};
 	if (!identifier.test(value.policyId)) errors.policyId = value.policyId ? t.text("identifierInvalid") : t.text("fieldRequired");
-	if (value.scopeType === "user" && !identifier.test(value.subjectId)) errors.subjectId = value.subjectId ? t.text("identifierInvalid") : t.text("fieldRequired");
+	if (value.scopeType !== "tenant" && !identifier.test(value.subjectId)) errors.subjectId = value.subjectId ? t.text("identifierInvalid") : t.text("fieldRequired");
 	if (!Number.isSafeInteger(value.baseCreditUnits) || value.baseCreditUnits < 1) errors.baseCreditUnits = t.text("positiveCredits");
 	return errors;
 }

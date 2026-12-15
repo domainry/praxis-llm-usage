@@ -73,9 +73,11 @@ export interface CursorPage<T> {
   nextCursor?: string;
 }
 
+export type PolicyScopeType = "tenant" | "organization" | "role" | "user";
+
 export interface UsagePolicy {
 	policyId: string;
-	scopeType: "tenant" | "user";
+	scopeType: PolicyScopeType;
 	subjectId?: string;
 	period: "daily" | "monthly";
 	baseCreditUnits: number;
@@ -85,7 +87,7 @@ export interface UsagePolicy {
 
 export interface CreatePolicyInput {
 	policyId: string;
-	scopeType: "tenant" | "user";
+	scopeType: PolicyScopeType;
 	subjectId: string;
 	period: "daily" | "monthly";
 	baseCreditUnits: number;
@@ -286,17 +288,18 @@ function parsePolicyPage(value: unknown): CursorPage<UsagePolicy> {
 
 function parsePolicy(value: unknown, writeResponse: boolean): UsagePolicy {
 	if (!isRecord(value)) invalidResponse();
-	const keys = ["policy_id", "scope_type", ...(value.scope_type === "user" ? ["subject_id"] : []), "period", "base_credit_units", "status", "revision", ...(writeResponse ? ["replayed"] : [])];
+	const needsSubject = value.scope_type === "user" || value.scope_type === "organization" || value.scope_type === "role";
+	const keys = ["policy_id", "scope_type", ...(needsSubject ? ["subject_id"] : []), "period", "base_credit_units", "status", "revision", ...(writeResponse ? ["replayed"] : [])];
 	if (!exactKeys(value, keys) || !validIdentity(value.policy_id) ||
-		(value.scope_type !== "tenant" && value.scope_type !== "user") ||
-		(value.scope_type === "user" && !validIdentity(value.subject_id)) ||
+		(value.scope_type !== "tenant" && value.scope_type !== "organization" && value.scope_type !== "role" && value.scope_type !== "user") ||
+		(needsSubject && !validIdentity(value.subject_id)) ||
 		(value.period !== "daily" && value.period !== "monthly") || !nonNegativeSafeInteger(value.base_credit_units) || value.base_credit_units < 1 ||
 		(value.status !== "active" && value.status !== "disabled") || !nonNegativeSafeInteger(value.revision) || value.revision < 1 ||
 		(writeResponse && typeof value.replayed !== "boolean")) invalidResponse();
 	return {
 		policyId: value.policy_id as string,
-		scopeType: value.scope_type as "tenant" | "user",
-		...(value.scope_type === "user" ? { subjectId: value.subject_id as string } : {}),
+		scopeType: value.scope_type as PolicyScopeType,
+		...(needsSubject ? { subjectId: value.subject_id as string } : {}),
 		period: value.period as "daily" | "monthly",
 		baseCreditUnits: value.base_credit_units as number,
 		status: value.status as "active" | "disabled",

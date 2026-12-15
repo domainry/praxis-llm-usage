@@ -108,6 +108,8 @@ export const enUS = {
 	policyId: "Policy ID",
 	scope: "Scope",
 	scopeTenant: "Organization",
+	scopeOrgUnit: "Department",
+	scopeRole: "Role",
 	scopeUser: "User",
 	subjectId: "User ID",
 	period: "Period",

@@ -14074,11 +14074,11 @@ function jw(n) {
 }
 function y0(n, a) {
   Vn(n) || Jt();
-  const o = ["policy_id", "scope_type", ...n.scope_type === "user" ? ["subject_id"] : [], "period", "base_credit_units", "status", "revision", ...a ? ["replayed"] : []];
-  return (!gn(n, o) || !Ma(n.policy_id) || n.scope_type !== "tenant" && n.scope_type !== "user" || n.scope_type === "user" && !Ma(n.subject_id) || n.period !== "daily" && n.period !== "monthly" || !Hn(n.base_credit_units) || n.base_credit_units < 1 || n.status !== "active" && n.status !== "disabled" || !Hn(n.revision) || n.revision < 1 || a && typeof n.replayed != "boolean") && Jt(), {
+  const o = n.scope_type === "user" || n.scope_type === "organization" || n.scope_type === "role", r = ["policy_id", "scope_type", ...o ? ["subject_id"] : [], "period", "base_credit_units", "status", "revision", ...a ? ["replayed"] : []];
+  return (!gn(n, r) || !Ma(n.policy_id) || n.scope_type !== "tenant" && n.scope_type !== "organization" && n.scope_type !== "role" && n.scope_type !== "user" || o && !Ma(n.subject_id) || n.period !== "daily" && n.period !== "monthly" || !Hn(n.base_credit_units) || n.base_credit_units < 1 || n.status !== "active" && n.status !== "disabled" || !Hn(n.revision) || n.revision < 1 || a && typeof n.replayed != "boolean") && Jt(), {
     policyId: n.policy_id,
     scopeType: n.scope_type,
-    ...n.scope_type === "user" ? { subjectId: n.subject_id } : {},
+    ...o ? { subjectId: n.subject_id } : {},
     period: n.period,
     baseCreditUnits: n.base_credit_units,
     status: n.status,
@@ -19794,6 +19794,8 @@ const c2 = {
   policyId: "Policy ID",
   scope: "Scope",
   scopeTenant: "Organization",
+  scopeOrgUnit: "Department",
+  scopeRole: "Role",
   scopeUser: "User",
   subjectId: "User ID",
   period: "Period",
@@ -19946,6 +19948,8 @@ const c2 = {
   policyId: "ポリシー ID",
   scope: "スコープ",
   scopeTenant: "組織",
+  scopeOrgUnit: "部門",
+  scopeRole: "ロール",
   scopeUser: "ユーザー",
   subjectId: "ユーザー ID",
   period: "期間",
@@ -20098,6 +20102,8 @@ const c2 = {
   policyId: "策略 ID",
   scope: "范围",
   scopeTenant: "组织",
+  scopeOrgUnit: "部门",
+  scopeRole: "角色",
   scopeUser: "用户",
   subjectId: "适用成员",
   period: "周期",
@@ -20578,10 +20584,13 @@ function C2({ host: n }) {
   }
   const ue = y.useMemo(() => [
     { accessorKey: "policyId", header: a.text("policyId"), cell: ({ row: B }) => /* @__PURE__ */ S.jsx("code", { children: B.original.policyId }) },
-    { id: "scope", header: a.text("scope"), cell: ({ row: B }) => /* @__PURE__ */ S.jsxs("span", { className: "pu-primary-cell", children: [
-      /* @__PURE__ */ S.jsx("strong", { children: a.text(B.original.scopeType === "tenant" ? "scopeTenant" : "scopeUser") }),
-      B.original.subjectId ? /* @__PURE__ */ S.jsx("small", { children: B.original.subjectId }) : null
-    ] }) },
+    { id: "scope", header: a.text("scope"), cell: ({ row: B }) => {
+      const Q = B.original.scopeType === "tenant" ? "scopeTenant" : B.original.scopeType === "organization" ? "scopeOrgUnit" : B.original.scopeType === "role" ? "scopeRole" : "scopeUser";
+      return /* @__PURE__ */ S.jsxs("span", { className: "pu-primary-cell", children: [
+        /* @__PURE__ */ S.jsx("strong", { children: a.text(Q) }),
+        B.original.subjectId ? /* @__PURE__ */ S.jsx("small", { children: B.original.subjectId }) : null
+      ] });
+    } },
     { id: "period", header: a.text("period"), cell: ({ row: B }) => a.text(B.original.period === "daily" ? "periodDaily" : "periodMonthly") },
     { accessorKey: "baseCreditUnits", header: a.text("baseCredits"), cell: ({ row: B }) => a.number(B.original.baseCreditUnits) },
     { id: "status", header: a.text("status"), cell: ({ row: B }) => /* @__PURE__ */ S.jsx(ku, { tone: B.original.status === "active" ? "success" : "neutral", children: a.text(B.original.status === "active" ? "statusActive" : "statusDisabled") }) },
@@ -20743,16 +20752,16 @@ function Jy({ open: n, onOpenChange: a, host: o, t: r, policy: s, restoreFocusRe
     /* @__PURE__ */ S.jsxs("div", { className: "pu-form-grid", children: [
       /* @__PURE__ */ S.jsxs("label", { children: [
         r.text("scope"),
-        /* @__PURE__ */ S.jsx($l, { disabled: !!s, value: p.scopeType, onChange: (M) => m({ ...p, scopeType: M.target.value, subjectId: "" }), options: [{ value: "tenant", label: r.text("scopeTenant") }, { value: "user", label: r.text("scopeUser") }] })
+        /* @__PURE__ */ S.jsx($l, { disabled: !!s, value: p.scopeType, onChange: (M) => m({ ...p, scopeType: M.target.value, subjectId: "" }), options: [{ value: "tenant", label: r.text("scopeTenant") }, { value: "organization", label: r.text("scopeOrgUnit") }, { value: "role", label: r.text("scopeRole") }, { value: "user", label: r.text("scopeUser") }] })
       ] }),
       /* @__PURE__ */ S.jsxs("label", { children: [
         r.text("period"),
         /* @__PURE__ */ S.jsx($l, { disabled: !!s, value: p.period, onChange: (M) => m({ ...p, period: M.target.value }), options: [{ value: "daily", label: r.text("periodDaily") }, { value: "monthly", label: r.text("periodMonthly") }] })
       ] })
     ] }),
-    p.scopeType === "user" ? /* @__PURE__ */ S.jsxs("label", { children: [
+    p.scopeType !== "tenant" ? /* @__PURE__ */ S.jsxs("label", { children: [
       r.text("subjectId"),
-      !s && ((z = o.choices) != null && z.members) ? /* @__PURE__ */ S.jsx("praxis-choice", { config: {
+      !s && p.scopeType === "user" && ((z = o.choices) != null && z.members) ? /* @__PURE__ */ S.jsx("praxis-choice", { config: {
         label: r.text("subjectId"),
         value: p.subjectId,
         load: o.choices.members,
@@ -20856,7 +20865,7 @@ const hb = Oi.forwardRef(function({ errors: a, failure: o, t: r }, s) {
 });
 function _2(n, a) {
   const o = {};
-  return Ky.test(n.policyId) || (o.policyId = n.policyId ? a.text("identifierInvalid") : a.text("fieldRequired")), n.scopeType === "user" && !Ky.test(n.subjectId) && (o.subjectId = n.subjectId ? a.text("identifierInvalid") : a.text("fieldRequired")), (!Number.isSafeInteger(n.baseCreditUnits) || n.baseCreditUnits < 1) && (o.baseCreditUnits = a.text("positiveCredits")), o;
+  return Ky.test(n.policyId) || (o.policyId = n.policyId ? a.text("identifierInvalid") : a.text("fieldRequired")), n.scopeType !== "tenant" && !Ky.test(n.subjectId) && (o.subjectId = n.subjectId ? a.text("identifierInvalid") : a.text("fieldRequired")), (!Number.isSafeInteger(n.baseCreditUnits) || n.baseCreditUnits < 1) && (o.baseCreditUnits = a.text("positiveCredits")), o;
 }
 function E2() {
   const n = new Uint8Array(16);
@@ -20868,7 +20877,7 @@ function $u(n) {
 function vb(n, a) {
   return a.status === 409 ? n.text("conflictMessage") : a.status === 429 ? n.text("rateLimitMessage") : a.status === 401 || a.status === 403 ? n.text("permissionDenied") : a.code === "identity_unavailable" || a.code === "rate_limit_unavailable" ? n.text("identityUnavailable") : n.text("unavailable");
 }
-const Qu = "praxis-llm-usage-module-v0.2.6";
+const Qu = "praxis-llm-usage-module-v0.2.7";
 let Da = 0;
 function yb(n, a, o) {
   if (!(n instanceof HTMLElement)) throw new TypeError("Praxis Usage mount container is invalid");
@@ -20913,7 +20922,7 @@ var Wy;
 (Wy = window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__) == null || Wy.register({
   moduleKey: "praxis-llm-usage",
   ownerService: "praxis-llm-usage",
-  version: "0.2.6",
+  version: "0.2.7",
   exports: { mountPraxisUsageOwnModule: R2, mountPraxisUsageTenantModule: T2, mountPraxisUsagePolicyModule: O2 }
 });
 export {

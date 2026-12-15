@@ -110,6 +110,8 @@ export const jaJP = {
 	policyId: "ポリシー ID",
 	scope: "スコープ",
 	scopeTenant: "組織",
+	scopeOrgUnit: "部門",
+	scopeRole: "ロール",
 	scopeUser: "ユーザー",
 	subjectId: "ユーザー ID",
 	period: "期間",
