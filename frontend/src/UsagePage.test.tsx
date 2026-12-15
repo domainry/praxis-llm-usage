@@ -60,9 +60,9 @@ describe("Usage source-owned work surface", () => {
     assert.equal(screen.queryByText("Provider cost (micros)"), null);
 
     fireEvent.click(screen.getByRole("row", { name: /invocation-a/ }));
-    assert.equal(await screen.findByRole("dialog").then(Boolean), true);
+    assert.equal(await screen.findByRole("complementary").then(Boolean), true);
     assert.equal(screen.getByText("request-a").textContent, "request-a");
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
 
     fireEvent.click(screen.getByRole("tab", { name: "Ledger" }));
     assert.equal(await screen.findByRole("row", { name: /entry-a/ }).then(Boolean), true);
@@ -70,6 +70,29 @@ describe("Usage source-owned work surface", () => {
     assert.equal(requests.some((path) => path.startsWith("/api/usage-management/v1/me/invocations?")), true);
     assert.equal(requests.some((path) => path.startsWith("/api/usage-management/v1/me/ledger?")), true);
     assert.equal(requests.some((path) => path.includes("tenant_id") || path.includes("user_id")), false);
+  });
+
+  it("retries just the failed list and keeps the loaded balance visible", async () => {
+    const requests: string[] = [];
+    const source = hostFor("own", requests);
+    let failOnce = true;
+    const host: PraxisUsageHost = {
+      ...source,
+      async request(input) {
+        if (failOnce && input.path.includes("/invocations?")) {
+          failOnce = false;
+          return Response.json({ code: "unavailable" }, { status: 503 });
+        }
+        return source.request(input);
+      },
+    };
+    render(<UsagePage host={host} scope="own" />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    assert.ok(await screen.findByText("8,800"));
+    fireEvent.click(retry);
+    assert.ok(await screen.findByRole("row", { name: /invocation-a/ }));
+    assert.equal(requests.filter(path => path.includes("/overview?")).length, 1);
+    assert.ok(!screen.queryByRole("button", { name: "Retry" }));
   });
 
   it("shows tenant-only user and provider cost facts on the tenant route", async () => {
@@ -84,9 +107,9 @@ describe("Usage source-owned work surface", () => {
     const row = await screen.findByRole("row", { name: /invocation-a/ });
     row.focus();
     fireEvent.keyDown(row, { key: "Enter" });
-    assert.equal(await screen.findByRole("dialog").then(Boolean), true);
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    assert.equal(screen.queryByRole("dialog"), null);
+    assert.equal(await screen.findByRole("complementary").then(Boolean), true);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+    assert.equal(screen.queryByRole("complementary"), null);
   });
 
   it("changes the date range via Radix Select and toggles columns via Radix Popover and Checkbox", async () => {

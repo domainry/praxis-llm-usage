@@ -39,7 +39,7 @@ if [[ "$legacy_identity_sources" != "$identity_client" ]] ||
   exit 1
 fi
 if ! grep -Eq '^[[:space:]]*github\.com/domainry/domainry-monitoring-sdk[[:space:]]+v0\.2\.10$' "$backend_root/go.mod"; then
-  echo "released Domainry Monitoring SDK v0.2.10 must be a direct dependency" >&2
+  echo "released Domainry Monitoring SDK v0.2.30 must be a direct dependency" >&2
   exit 1
 fi
 while IFS= read -r directory; do

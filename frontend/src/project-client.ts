@@ -136,8 +136,9 @@ export async function listUsageInvocations(
   range: UsageRange,
   cursor?: string,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<CursorPage<UsageInvocation>> {
-  const response = await requestUsage(host, scope, "invocations", range, cursor, signal);
+  const response = await requestUsage(host, scope, "invocations", range, cursor, signal, limit);
   return parseInvocationPage(await responseJSON(response), scope);
 }
 
@@ -147,8 +148,9 @@ export async function listUsageLedger(
   range: UsageRange,
   cursor?: string,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<CursorPage<UsageLedgerEntry>> {
-  const response = await requestUsage(host, scope, "ledger", range, cursor, signal);
+  const response = await requestUsage(host, scope, "ledger", range, cursor, signal, limit);
   return parseLedgerPage(await responseJSON(response), scope);
 }
 
@@ -156,9 +158,11 @@ export async function listUsagePolicies(
   host: PraxisUsageHost,
   cursor?: string,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<CursorPage<UsagePolicy>> {
   if (cursor !== undefined && !cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_query");
-  const query = new URLSearchParams({ limit: "100" });
+  if (!positiveSafeInteger(limit) || limit > maximumPageSize) throw new ApiFailure(400, "invalid_query");
+  const query = new URLSearchParams({ limit: String(limit) });
   if (cursor) query.set("cursor", cursor);
   const response = await host.request({
     audience: usageAudience,
@@ -203,12 +207,14 @@ function requestUsage(
   range: UsageRange,
   cursor?: string,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<Response> {
   assertRange(range);
   if (cursor !== undefined && !cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_query");
   const query = new URLSearchParams({ from_ms: String(range.fromMs), to_ms: String(range.toMs) });
   if (resource !== "overview") {
-    query.set("limit", "50");
+    if (!positiveSafeInteger(limit) || limit > maximumPageSize) throw new ApiFailure(400, "invalid_query");
+    query.set("limit", String(limit));
     if (cursor) query.set("cursor", cursor);
   }
   const segment = scope === "own" ? "me" : "tenant";

@@ -76,7 +76,7 @@ func (source *SQLMonitoringSource) invocationOutcomes(
 		Projections(
 			query.ProjectAs(query.CountAll(), "invocation_total"),
 			query.ProjectAs(
-				query.Coalesce(query.Sum(query.CaseWhen(query.Equal("outcome", "success"), 1).Else(0)), query.Value(0)),
+				query.Count(query.CaseWhen(query.Equal("outcome", "success"), query.Column("outcome"))),
 				"invocation_good",
 			),
 		).

@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-llm-usage",
   "owner_service": "praxis-llm-usage",
-  "version": "0.2.0",
+  "version": "0.2.6",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.2.0/praxis-llm-usage-module.v0.2.0.js",
-  "content_digest_sha256": "45d54f18617ee2cc70b6b24ec3b8bf351334b4d50b143371c0451a41137b44a5",
-  "integrity": "sha256-RdVPGGF+4sxwtrJOw7i/NRM0tNULFDNxwEUaQRN7RKU=",
+  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.2.6/praxis-llm-usage-module.v0.2.6.js",
+  "content_digest_sha256": "7aa4acabe1443b30373da12772bb328e8625da0d659da29965733edb25961a9b",
+  "integrity": "sha256-eqSsq+FEOzA3PaEncrsyjoYl2g1lnaKZZXM+2yWWGps=",
   "routes": [
     {
       "path": "/usage/me",
@@ -66,7 +66,7 @@
       "icon": "receipt-text",
       "labels": {
         "en-US": "Usage policies",
-        "zh-CN": "用量策略",
+        "zh-CN": "用量与额度策略",
         "ja-JP": "使用量ポリシー"
       },
       "required_capabilities": [

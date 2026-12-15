@@ -57,11 +57,24 @@ func (store *SQLStore) AllowManagementRequest(
 	return domain.ManagementRateLimitDecision{}, errors.New("usage management rate limit concurrency exceeded")
 }
 
+func (store *SQLStore) beginRateLimitTransaction(ctx context.Context) (ormdriver.Transaction, error) {
+	if store.driver != "postgres" {
+		return store.profile.BeginWrite(ctx, store.database)
+	}
+	// Each bucket has a unique key and a revision-guarded update. Serializable
+	// predicate locks also conflict across unrelated endpoints on the same page.
+	tx, err := store.database.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	return ormdriver.StandardTransaction{Tx: tx}, nil
+}
+
 func (store *SQLStore) allowManagementRequestOnce(
 	ctx context.Context,
 	request domain.ManagementRateLimitRequest,
 ) (domain.ManagementRateLimitDecision, error) {
-	transaction, err := store.profile.BeginWrite(ctx, store.database)
+	transaction, err := store.beginRateLimitTransaction(ctx)
 	if err != nil {
 		return domain.ManagementRateLimitDecision{}, err
 	}
@@ -105,7 +118,7 @@ func (store *SQLStore) allowManagementRequestOnce(
 		return domain.ManagementRateLimitDecision{}, errManagementRateLimitCASConflict
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return domain.ManagementRateLimitDecision{}, classify(store.profile, err)
+		return domain.ManagementRateLimitDecision{}, err
 	}
 	return domain.ManagementRateLimitDecision{Allowed: true}, nil
 }

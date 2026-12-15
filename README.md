@@ -31,8 +31,8 @@ Usage 管理界面由本仓库拥有、构建和测试，Console 只负责认证
 
 同一个 `31941` 端口始终提供以下不可变分发：
 
-- `GET /praxis/modules/praxis-llm-usage/0.2.0/module.json`：`no-store` 的严格 Source Module 描述符。
-- `GET|HEAD /praxis/modules/praxis-llm-usage/0.2.0/praxis-llm-usage-module.v0.2.0.js`：内容寻址、带 SHA-256/SRI、长期不可变缓存的浏览器模块。
+- `GET /praxis/modules/praxis-llm-usage/0.2.3/module.json`：`no-store` 的严格 Source Module 描述符。
+- `GET|HEAD /praxis/modules/praxis-llm-usage/0.2.3/praxis-llm-usage-module.v0.2.3.js`：内容寻址、带 SHA-256/SRI、长期不可变缓存的浏览器模块。
 - `/usage/me` 挂载 `mountPraxisUsageOwnModule`，要求 `usage.own.read`。
 - `/usage/tenant` 挂载 `mountPraxisUsageTenantModule`，要求 `usage.tenant.read`。
 - `/usage/policies` 挂载 `mountPraxisUsagePolicyModule`，要求 `usage.policy.manage`；额度调整按钮还要求 `usage.credit.adjust`。

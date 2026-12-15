@@ -1,5 +1,5 @@
 import { getCoreRowModel, useReactTable, flexRender, type ColumnDef } from "@tanstack/react-table";
-import { Pencil, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
 	ApiFailure,
@@ -10,7 +10,7 @@ import {
 	type CreatePolicyInput,
 	type UsagePolicy,
 } from "./project-client";
-import { Badge, Button, Dialog, Input, ModalContent, Select, Textarea } from "./components/ui";
+import { Badge, Button, Dialog, Input, ModalContent, RowActions, Select, Textarea, type RowActionItem } from "./components/ui";
 import { usageManagementCapabilities, type PraxisUsageHost } from "./contracts";
 import { translator, type Translator } from "./i18n";
 
@@ -25,12 +25,15 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 	const [attempt, setAttempt] = useState(0);
 	const [pageIndex, setPageIndex] = useState(0);
 	const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
+	const [pageSize, setPageSize] = useState(20);
 	const [search, setSearch] = useState("");
 	const [status, setStatus] = useState("all");
 	const [scope, setScope] = useState("all");
 	const [createOpen, setCreateOpen] = useState(false);
 	const [editing, setEditing] = useState<UsagePolicy>();
 	const [adjusting, setAdjusting] = useState<UsagePolicy>();
+	const [togglingId, setTogglingId] = useState<string>();
+	const [toggleError, setToggleError] = useState<string>();
 	const [notice, setNotice] = useState("");
 	const createTriggerRef = useRef<HTMLButtonElement>(null);
 	const editTriggerRef = useRef<HTMLButtonElement>(null);
@@ -42,14 +45,14 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 		if (!canManage) return;
 		const controller = new AbortController();
 		setState((current) => ({ ...current, loading: true, error: undefined }));
-		void listUsagePolicies(host, cursors[pageIndex], controller.signal).then(
+		void listUsagePolicies(host, cursors[pageIndex], controller.signal, pageSize).then(
 			(value) => setState({ loading: false, items: value.items, nextCursor: value.nextCursor }),
 			(error: unknown) => {
 				if (!controller.signal.aborted) setState((current) => ({ ...current, loading: false, error: toFailure(error) }));
 			},
 		);
 		return () => controller.abort();
-	}, [attempt, canManage, host, cursors, pageIndex]);
+	}, [attempt, canManage, host, cursors, pageIndex, pageSize]);
 
 	const filtered = useMemo(() => {
 		const term = search.trim().toLowerCase();
@@ -60,6 +63,20 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 		);
 	}, [scope, search, state.items, status]);
 
+	async function togglePolicyStatus(policy: UsagePolicy) {
+		setTogglingId(policy.policyId);
+		setToggleError(undefined);
+		try {
+			const nextStatus = policy.status === "active" ? "disabled" : "active";
+			await updateUsagePolicy(host, { policyId: policy.policyId, expectedRevision: policy.revision, baseCreditUnits: policy.baseCreditUnits, status: nextStatus });
+			completed(t.text("policySaved"));
+		} catch (error) {
+			setToggleError(writeFailure(t, toFailure(error)));
+		} finally {
+			setTogglingId(undefined);
+		}
+	}
+
 	const columns = useMemo<Array<ColumnDef<UsagePolicy>>>(() => [
 		{ accessorKey: "policyId", header: t.text("policyId"), cell: ({ row }) => <code>{row.original.policyId}</code> },
 		{ id: "scope", header: t.text("scope"), cell: ({ row }) => <span className="pu-primary-cell"><strong>{t.text(row.original.scopeType === "tenant" ? "scopeTenant" : "scopeUser")}</strong>{row.original.subjectId ? <small>{row.original.subjectId}</small> : null}</span> },
@@ -67,11 +84,22 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 		{ accessorKey: "baseCreditUnits", header: t.text("baseCredits"), cell: ({ row }) => t.number(row.original.baseCreditUnits) },
 		{ id: "status", header: t.text("status"), cell: ({ row }) => <Badge tone={row.original.status === "active" ? "success" : "neutral"}>{t.text(row.original.status === "active" ? "statusActive" : "statusDisabled")}</Badge> },
 		{ accessorKey: "revision", header: t.text("revision") },
-			{ id: "actions", header: t.text("actions"), cell: ({ row }) => <div className="pu-row-actions">
-				<Button variant="ghost" onClick={(event) => { editTriggerRef.current = event.currentTarget; setEditing(row.original); }}><Pencil aria-hidden="true" size={14} />{t.text("editPolicy")}</Button>
-				{canAdjust && row.original.status === "active" ? <Button variant="ghost" onClick={(event) => { adjustmentTriggerRef.current = event.currentTarget; setAdjusting(row.original); }}><SlidersHorizontal aria-hidden="true" size={14} />{t.text("adjustCredits")}</Button> : null}
-		</div> },
-	], [canAdjust, t]);
+		{
+			id: "actions",
+			header: t.text("actions"),
+			cell: ({ row }) => {
+				const policy = row.original;
+				const busy = togglingId === policy.policyId;
+				const actions: RowActionItem[] = [
+					{ key: "edit", label: t.text("editPolicy"), disabled: busy, onClick: (event) => { editTriggerRef.current = event.currentTarget; setEditing(policy); } },
+					...(canAdjust && policy.status === "active" ? [{ key: "adjust", label: t.text("adjustCredits"), disabled: busy, onClick: (event: React.MouseEvent<HTMLButtonElement>) => { adjustmentTriggerRef.current = event.currentTarget; setAdjusting(policy); } }] : []),
+					{ key: "toggle", label: t.text(policy.status === "active" ? "disableAction" : "enableAction"), variant: policy.status === "active" ? "danger" : "default", disabled: busy, onClick: () => { void togglePolicyStatus(policy); } },
+				];
+				return <RowActions moreLabel={t.text("moreActions")} actions={actions} />;
+			},
+		},
+	], [canAdjust, t, togglingId]);
+	const hasFilters = Boolean(search.trim()) || status !== "all" || scope !== "all";
 	const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
 
 	if (!canManage) return <main className="pu-page"><div className="pu-state pu-state--denied" role="alert"><p>{t.text("permissionDenied")}</p></div></main>;
@@ -85,14 +113,15 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 
 	return <main className="pu-page">
 		<header className="pu-page-header">
-			<div><p className="pu-eyebrow">{t.text("moduleEyebrow")}</p><h1>{t.text("policyTitle")}</h1><p className="pu-page-description">{t.text("policyDescription")}</p></div>
+			<div><h1>{t.text("policyTitle")}</h1><p className="pu-page-description">{t.text("policyDescription")}</p></div>
 				<Button ref={createTriggerRef} variant="primary" onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" size={16} />{t.text("createPolicy")}</Button>
 		</header>
-		<div className="pu-authority"><span>{t.text("policyBoundary")}</span></div>
+
 		{notice ? <div className="pu-notice" role="status">{notice}</div> : null}
+		{toggleError ? <div className="pu-inline-error" role="alert">{toggleError}</div> : null}
 		<section className="pu-workspace" aria-label={t.text("policyTitle")}>
 			<div className="pu-policy-toolbar">
-				<label><span className="pu-sr-only">{t.text("searchPolicies")}</span><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t.text("searchPolicies")} /></label>
+				<label><span className="pu-sr-only">{t.text("searchPolicies")}</span><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t.text("searchThisPage")} type="search" /></label>
 				<Select
 					aria-label={t.text("status")}
 					value={status}
@@ -113,17 +142,18 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 						{ value: "user", label: t.text("scopeUser") },
 					]}
 				/>
+				{hasFilters && <Button variant="ghost" onClick={() => { setSearch(""); setStatus("all"); setScope("all"); }}>{t.text("filterReset")}</Button>}
 				<Button onClick={() => setAttempt((value) => value + 1)} disabled={state.loading}><RefreshCw aria-hidden="true" size={15} />{t.text("refresh")}</Button>
 			</div>
-			<div className="pu-table-boundary" aria-busy={state.loading}>
+			<div className="pu-table-boundary" data-praxis-records aria-busy={state.loading}>
 				<table className="pu-table"><thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>{group.headers.map((header) => <th key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</th>)}</tr>)}</thead>
 					<tbody>{state.error && state.items.length === 0 ? <tr><td colSpan={columns.length}><div className="pu-state pu-state--error" role="alert"><p>{t.text("policyLoadFailed")}</p><Button onClick={() => setAttempt((value) => value + 1)}>{t.text("retry")}</Button></div></td></tr> : null}
-					{!state.loading && !state.error && filtered.length === 0 ? <tr><td colSpan={columns.length}><div className="pu-state pu-state--empty"><p>{t.text("emptyPolicies")}</p></div></td></tr> : null}
-					{table.getRowModel().rows.map((row) => <tr key={row.id}>{row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>)}</tbody>
+					{!state.loading && !state.error && filtered.length === 0 ? <tr><td colSpan={columns.length}><div className="pu-state pu-state--empty"><p>{t.text(hasFilters ? "noMatch" : "emptyPolicies")}</p></div></td></tr> : null}
+					{table.getRowModel().rows.map((row) => <tr key={row.id}>{row.getVisibleCells().map((cell) => <td key={cell.id} data-label={typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>)}</tbody>
 				</table>
 				{state.loading ? <div className="pu-table-loading" role="status">{t.text("loading")}</div> : null}
 			</div>
-			<div className="pu-pagination"><span>{t.text("pageNumber", { page: pageIndex + 1 })}</span><div><Button disabled={pageIndex === 0 || state.loading} onClick={() => setPageIndex((value) => Math.max(0, value - 1))}>{t.text("previous")}</Button><Button disabled={!state.nextCursor || state.loading} onClick={() => { if (!state.nextCursor) return; const next = pageIndex + 1; setCursors((current) => { const values = current.slice(0, next); values[next] = state.nextCursor; return values; }); setPageIndex(next); }}>{t.text("next")}</Button></div></div>
+			{(state.items.length > 0 || pageIndex > 0) && <footer className="pu-pagination"><span>{t.text("pageNumber", { page: pageIndex + 1 })}</span><div className="pu-pagination__controls"><label><span>{t.text("rowsPerPage")}</span><Select aria-label={t.text("rowsPerPage")} value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPageIndex(0); setCursors([undefined]); }} options={[{ value: 10, label: "10" }, { value: 20, label: "20" }, { value: 50, label: "50" }, { value: 100, label: "100" }]} /></label><Button disabled={pageIndex === 0 || state.loading} onClick={() => setPageIndex((value) => Math.max(0, value - 1))}>{t.text("previous")}</Button><Button disabled={!state.nextCursor || state.loading} onClick={() => { if (!state.nextCursor) return; const next = pageIndex + 1; setCursors((current) => { const values = current.slice(0, next); values[next] = state.nextCursor; return values; }); setPageIndex(next); }}>{t.text("next")}</Button></div></footer>}
 		</section>
 			<PolicyDialog open={createOpen} onOpenChange={setCreateOpen} host={host} t={t} restoreFocusRef={createTriggerRef} onComplete={() => completed(t.text("policySaved"))} />
 			<PolicyDialog open={Boolean(editing)} onOpenChange={(open) => { if (!open) setEditing(undefined); }} host={host} t={t} policy={editing} restoreFocusRef={editTriggerRef} onComplete={() => completed(t.text("policySaved"))} />
@@ -166,7 +196,8 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 			<label>{t.text("policyId")}<Input name="policyId" disabled={Boolean(policy)} autoFocus={!policy} value={values.policyId} onChange={(event) => setValues({ ...values, policyId: event.target.value })} />{errors.policyId ? <small className="pu-field-error">{errors.policyId}</small> : null}</label>
 			<div className="pu-form-grid"><label>{t.text("scope")}<Select disabled={Boolean(policy)} value={values.scopeType} onChange={(event) => setValues({ ...values, scopeType: event.target.value as "tenant" | "user", subjectId: "" })} options={[{ value: "tenant", label: t.text("scopeTenant") }, { value: "user", label: t.text("scopeUser") }]} /></label>
 			<label>{t.text("period")}<Select disabled={Boolean(policy)} value={values.period} onChange={(event) => setValues({ ...values, period: event.target.value as "daily" | "monthly" })} options={[{ value: "daily", label: t.text("periodDaily") }, { value: "monthly", label: t.text("periodMonthly") }]} /></label></div>
-			{values.scopeType === "user" ? <label>{t.text("subjectId")}<Input disabled={Boolean(policy)} value={values.subjectId} onChange={(event) => setValues({ ...values, subjectId: event.target.value })} />{errors.subjectId ? <small className="pu-field-error">{errors.subjectId}</small> : null}</label> : null}
+			{values.scopeType === "user" ? <label>{t.text("subjectId")}{!policy && host.choices?.members ? <praxis-choice config={{ label: t.text("subjectId"), value: values.subjectId, load: host.choices.members,
+        onPick: subjectId => setValues({ ...values, subjectId }) }} /> : <Input disabled={Boolean(policy)} value={values.subjectId} onChange={(event) => setValues({ ...values, subjectId: event.target.value })} />}{errors.subjectId ? <small className="pu-field-error">{errors.subjectId}</small> : null}</label> : null}
 			<label>{t.text("baseCredits")}<Input inputMode="numeric" value={values.baseCreditUnits || ""} onChange={(event) => setValues({ ...values, baseCreditUnits: Number(event.target.value) })} />{errors.baseCreditUnits ? <small className="pu-field-error">{errors.baseCreditUnits}</small> : null}</label>
 			{policy ? <label>{t.text("status")}<Select value={status} onChange={(event) => setStatus(event.target.value as "active" | "disabled")} options={[{ value: "active", label: t.text("statusActive") }, { value: "disabled", label: t.text("statusDisabled") }]} /></label> : null}
 			<div className="pu-modal-actions"><Button type="button" onClick={() => onOpenChange(false)} disabled={submitting}>{t.text("cancel")}</Button><Button variant="primary" type="submit" disabled={submitting}>{t.text(submitting ? "submitting" : policy ? "save" : "create")}</Button></div>
@@ -175,10 +206,13 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 }
 
 function AdjustmentDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, onComplete }: { open: boolean; onOpenChange(open: boolean): void; host: PraxisUsageHost; t: Translator; policy?: UsagePolicy; restoreFocusRef: React.RefObject<HTMLElement | null>; onComplete(): void }) {
-	const [delta, setDelta] = useState(0); const [reason, setReason] = useState(""); const [adjustmentId, setAdjustmentId] = useState("");
+	const [amount, setAmount] = useState("");
+	const [direction, setDirection] = useState<1 | -1>(1);
+	const delta = /^\d+$/.test(amount) ? Number(amount) * direction : 0;
+	 const [reason, setReason] = useState(""); const [adjustmentId, setAdjustmentId] = useState("");
 	const [errors, setErrors] = useState<FieldErrors>({}); const [failure, setFailure] = useState<ApiFailure>(); const [submitting, setSubmitting] = useState(false);
 	const summaryRef = useRef<HTMLDivElement>(null);
-	useEffect(() => { if (open) { setDelta(0); setReason(""); setAdjustmentId(newAdjustmentID()); setErrors({}); setFailure(undefined); setSubmitting(false); } }, [open]);
+	useEffect(() => { if (open) { setAmount(""); setDirection(1); setReason(""); setAdjustmentId(newAdjustmentID()); setErrors({}); setFailure(undefined); setSubmitting(false); } }, [open]);
 	async function submit(event: React.FormEvent) {
 		event.preventDefault();
 		const next: FieldErrors = {};
@@ -192,8 +226,13 @@ function AdjustmentDialog({ open, onOpenChange, host, t, policy, restoreFocusRef
 		finally { setSubmitting(false); }
 	}
 		return <Dialog open={open} onOpenChange={(value) => { if (!submitting) onOpenChange(value); }}><ModalContent title={t.text("adjustCredits")} description={t.text("adjustDescription")} closeLabel={t.text("close")} restoreFocusRef={restoreFocusRef}>
-		<form className="pu-form" noValidate onSubmit={submit}><div className="pu-context-row"><code>{policy?.policyId}</code><span>{t.text("currentPeriodOnly")}</span></div><FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
-			<label>{t.text("creditDelta")}<Input autoFocus inputMode="numeric" value={delta || ""} onChange={(event) => setDelta(Number(event.target.value))} />{errors.delta ? <small className="pu-field-error">{errors.delta}</small> : null}</label>
+		<form className="pu-form" noValidate onSubmit={submit}><div className="pu-context-row"><code>{policy?.policyId}</code></div><FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
+			<div role="group" className="pu-delta" aria-label={t.text("creditDirection")}>
+				{([1, -1] as const).map(sign => <Button type="button" key={sign} disabled={submitting} aria-pressed={sign === direction}
+					onClick={() => setDirection(sign)}>{t.text(sign === 1 ? "creditIncrease" : "creditDecrease")}</Button>)}
+			</div>
+			<label><span className="praxis-title">{t.text("creditDelta")}<praxis-tip label={t.text("creditDelta")} text={t.text("currentPeriodOnly")} /></span><Input autoFocus inputMode="numeric" disabled={submitting} value={amount} onChange={event => setAmount(event.target.value)} />{errors.delta ? <small className="pu-field-error">{errors.delta}</small> : null}</label>
+			{Number.isSafeInteger(delta) && delta !== 0 && <output className="pu-delta-preview">{t.text("creditChangePreview")} <strong>{delta > 0 ? "+" : ""}{delta}</strong></output>}
 			<label>{t.text("adjustmentReason")}<Textarea rows={4} value={reason} onChange={(event) => setReason(event.target.value)} />{errors.reason ? <small className="pu-field-error">{errors.reason}</small> : null}</label>
 			<div className="pu-modal-actions"><Button type="button" onClick={() => onOpenChange(false)} disabled={submitting}>{t.text("cancel")}</Button><Button variant="primary" type="submit" disabled={submitting}>{t.text(submitting ? "submitting" : "applyAdjustment")}</Button></div>
 		</form>

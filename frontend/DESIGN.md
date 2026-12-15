@@ -11,3 +11,6 @@ The Usage module is a quiet, evidence-first enterprise work area inside the Prax
 - Do not add a chart until the Usage backend owns and returns an authorized time-series projection.
 
 The detailed product, interaction, security, accessibility, and state contract is in `docs/ui-design/usage.md`.
+
+- Place the invoicing period next to its selector. Use four metrics for personal usage and five for organizations. Missing cost has no numeric value.
+- Both record views use the same Console tabs above the workspace. Preserve visible column choices, localized field names and row details in the compact layout. Keep policy search scoped to the loaded page.
