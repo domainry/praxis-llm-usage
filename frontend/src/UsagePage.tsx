@@ -44,6 +44,8 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
   const [ledgerNavigation, setLedgerNavigation] = useState<CursorNavigation>(initialNavigation);
   const [invocationPageSize, setInvocationPageSize] = useState(20);
   const [ledgerPageSize, setLedgerPageSize] = useState(20);
+  const [quotaPage, setQuotaPage] = useState(1);
+  const [quotaPageSize, setQuotaPageSize] = useState(20);
   const [overviewAttempt, setOverviewAttempt] = useState(0);
   const [invocationAttempt, setInvocationAttempt] = useState(0);
   const [ledgerAttempt, setLedgerAttempt] = useState(0);
@@ -183,25 +185,37 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
             onRetry={retryActive}
           />
         ) : (
-          <div className="pu-table-boundary" aria-busy={zeroUsage.loading}>
-            <table className="pu-table">
-              <thead><tr><th>账号</th><th>命中规则</th><th>生效范围</th><th>有效总额</th><th>已用</th><th>可用余额</th></tr></thead>
-              <tbody>
-                {zeroUsage.error ? <tr><td colSpan={6}><div className="pu-state pu-state--error">{zeroUsage.error}</div></td></tr> : null}
-                {!zeroUsage.loading && !zeroUsage.error && zeroUsage.items.length === 0 ? <tr><td colSpan={6}><div className="pu-state pu-state--empty">暂无额度账号数据</div></td></tr> : null}
-                {zeroUsage.items.map((row) => (
-                  <tr key={row.userId}>
-                    <td><strong>{row.displayName || row.userId}</strong> <small>{row.userId}</small></td>
-                    <td><code>{row.matchedPolicyId || "未命中策略"}</code></td>
-                    <td>{row.matchedScope || "-"}</td>
-                    <td>{t.number(row.effectiveCredits)}</td>
-                    <td>{t.number(row.usedCredits)}</td>
-                    <td><strong>{t.number(row.remainingCredits)}</strong></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="pu-table-boundary" aria-busy={zeroUsage.loading}>
+              <table className="pu-table">
+                <thead><tr><th>账号</th><th>命中规则</th><th>生效范围</th><th>有效总额</th><th>已用</th><th>可用余额</th></tr></thead>
+                <tbody>
+                  {zeroUsage.error ? <tr><td colSpan={6}><div className="pu-state pu-state--error">{zeroUsage.error}</div></td></tr> : null}
+                  {!zeroUsage.loading && !zeroUsage.error && zeroUsage.items.length === 0 ? <tr><td colSpan={6}><div className="pu-state pu-state--empty">暂无额度账号数据</div></td></tr> : null}
+                  {zeroUsage.items.slice((Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))) - 1) * quotaPageSize, Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))) * quotaPageSize).map((row) => (
+                    <tr key={row.userId}>
+                      <td><strong>{row.displayName || row.userId}</strong> <small>{row.userId}</small></td>
+                      <td><code>{row.matchedPolicyId || "未命中策略"}</code></td>
+                      <td>{row.matchedScope || "-"}</td>
+                      <td>{t.number(row.effectiveCredits)}</td>
+                      <td>{t.number(row.usedCredits)}</td>
+                      <td><strong>{t.number(row.remainingCredits)}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {zeroUsage.items.length > 0 ? (
+              <footer className="pu-pagination">
+                <span>共 {zeroUsage.items.length} 条 · 第 {Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize)))} / {Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))} 页</span>
+                <div className="pu-pagination__controls">
+                  <label><span>{t.text("rowsPerPage")}</span><Select aria-label={t.text("rowsPerPage")} value={quotaPageSize} onChange={(e) => { setQuotaPageSize(Number(e.target.value)); setQuotaPage(1); }} options={[{ value: 10, label: "10" }, { value: 20, label: "20" }, { value: 50, label: "50" }, { value: 100, label: "100" }]} /></label>
+                  <Button disabled={quotaPage <= 1 || zeroUsage.loading} onClick={() => setQuotaPage((p) => Math.max(1, p - 1))}>{t.text("previous")}</Button>
+                  <Button disabled={quotaPage >= Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize)) || zeroUsage.loading} onClick={() => setQuotaPage((p) => p + 1)}>{t.text("next")}</Button>
+                </div>
+              </footer>
+            ) : null}
+          </>
         )}
       </section>
 
