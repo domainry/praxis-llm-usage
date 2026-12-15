@@ -22,20 +22,25 @@ type TopupStore interface {
 	Review(ctx context.Context, input ledgerbindings.ReviewTopupInput) (ledgerbindings.TopupRequestRecord, error)
 }
 
-func NewTopupHandler(authenticator identitysdk.PrincipalAuthenticator, store TopupStore) (http.Handler, error) {
-	if authenticator == nil || store == nil {
+type CreditAdjuster interface {
+	AdjustCredits(context.Context, domain.ManagementPrincipal, domain.AdjustCreditsCommand) (domain.CreditAdjustment, bool, error)
+}
+
+func NewTopupHandler(authenticator identitysdk.PrincipalAuthenticator, store TopupStore, adjuster CreditAdjuster) (http.Handler, error) {
+	if authenticator == nil || store == nil || adjuster == nil {
 		return nil, errors.New("usage topup handler dependencies are required")
 	}
 	identity, err := identitymiddleware.New(authenticator)
 	if err != nil {
 		return nil, err
 	}
-	h := &topupHandler{store: store}
+	h := &topupHandler{store: store, adjuster: adjuster}
 	return identity.Authenticate(http.HandlerFunc(h.serveHTTP)), nil
 }
 
 type topupHandler struct {
-	store TopupStore
+	store    TopupStore
+	adjuster CreditAdjuster
 }
 
 func (h *topupHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +96,7 @@ func (h *topupHandler) handleList(w http.ResponseWriter, r *http.Request, princi
 
 func (h *topupHandler) handleCreate(w http.ResponseWriter, r *http.Request, principal identitysdk.Principal) {
 	var body struct {
+		PolicyID            string `json:"policy_id"`
 		ScopeType           string `json:"scope_type"`
 		SubjectID           string `json:"subject_id"`
 		TargetPeriod        string `json:"target_period"`
@@ -111,6 +117,7 @@ func (h *topupHandler) handleCreate(w http.ResponseWriter, r *http.Request, prin
 	rec, err := h.store.Create(r.Context(), ledgerbindings.CreateTopupInput{
 		TenantID:            principal.TenantID,
 		RequesterID:         principal.UserID,
+		PolicyID:            body.PolicyID,
 		ScopeType:           scopeType,
 		SubjectID:           subjectID,
 		TargetPeriod:        body.TargetPeriod,
@@ -136,12 +143,21 @@ func (h *topupHandler) handleReview(w http.ResponseWriter, r *http.Request, prin
 	var body struct {
 		Decision          string `json:"decision"`
 		ReviewNote        string `json:"review_note"`
+		PolicyID          string `json:"policy_id"`
 		CurrentPeriod     string `json:"current_period"`
 		ConfirmCrossCycle bool   `json:"confirm_cross_cycle"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeTopupJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 		return
+	}
+	mgmtPrincipal := domain.ManagementPrincipal{
+		TenantID:              principal.TenantID,
+		SubjectID:             principal.UserID,
+		AuthorizationRevision: principal.AuthorizationRevision,
+		Capabilities: map[string]struct{}{
+			domain.CapabilityCreditAdjust: {},
+		},
 	}
 	rec, err := h.store.Review(r.Context(), ledgerbindings.ReviewTopupInput{
 		TenantID:          principal.TenantID,
@@ -151,6 +167,30 @@ func (h *topupHandler) handleReview(w http.ResponseWriter, r *http.Request, prin
 		ReviewNote:        body.ReviewNote,
 		CurrentPeriod:     body.CurrentPeriod,
 		ConfirmCrossCycle: body.ConfirmCrossCycle,
+		CreditFn: func(ctx context.Context, req ledgerbindings.TopupRequestRecord) (string, error) {
+			policyID := strings.TrimSpace(body.PolicyID)
+			if policyID == "" {
+				policyID = strings.TrimSpace(req.PolicyID)
+			}
+			if policyID == "" {
+				return "", domain.ErrNotConfigured
+			}
+			adjID := "topup:" + req.RequestID
+			reason := "topup approved: " + req.Reason
+			if len(reason) > 200 {
+				reason = reason[:200]
+			}
+			adj, _, adjErr := h.adjuster.AdjustCredits(ctx, mgmtPrincipal, domain.AdjustCreditsCommand{
+				AdjustmentID:     adjID,
+				PolicyID:         policyID,
+				CreditDeltaUnits: req.RequestedDeltaUnits,
+				Reason:           reason,
+			})
+			if adjErr != nil {
+				return "", adjErr
+			}
+			return adj.AdjustmentID, nil
+		},
 	})
 	if err != nil {
 		switch {

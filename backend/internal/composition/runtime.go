@@ -155,7 +155,7 @@ func buildWithOptions(
 			_ = host.Close()
 			return nil, topupStoreErr
 		}
-		topupHandler, topupHandlerErr := httpusage.NewTopupHandler(identity.Authenticator(), topupStore)
+		topupHandler, topupHandlerErr := httpusage.NewTopupHandler(identity.Authenticator(), topupStore, usageManagementApplication{ledger: ledger, capabilities: capabilities})
 		if topupHandlerErr != nil {
 			_ = identity.Close(context.Background())
 			_ = host.Close()

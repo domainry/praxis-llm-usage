@@ -17,6 +17,7 @@ type TopupRequestRecord struct {
 	RequestID           string `json:"request_id"`
 	TenantID            string `json:"tenant_id"`
 	RequesterID         string `json:"requester_id"`
+	PolicyID            string `json:"policy_id"`
 	ScopeType           string `json:"scope_type"`
 	SubjectID           string `json:"subject_id"`
 	TargetPeriod        string `json:"target_period"`
@@ -25,6 +26,7 @@ type TopupRequestRecord struct {
 	Status              string `json:"status"`
 	ReviewerID          string `json:"reviewer_id,omitempty"`
 	ReviewNote          string `json:"review_note,omitempty"`
+	AdjustmentID        string `json:"adjustment_id,omitempty"`
 	CreatedAtMs         int64  `json:"created_at_ms"`
 	ReviewedAtMs        int64  `json:"reviewed_at_ms,omitempty"`
 	CreditedAtMs        int64  `json:"credited_at_ms,omitempty"`
@@ -40,6 +42,7 @@ type TopupPage struct {
 type CreateTopupInput struct {
 	TenantID            string
 	RequesterID         string
+	PolicyID            string
 	ScopeType           string
 	SubjectID           string
 	TargetPeriod        string
@@ -55,6 +58,9 @@ type ReviewTopupInput struct {
 	ReviewNote        string
 	CurrentPeriod     string
 	ConfirmCrossCycle bool
+	// CreditFn posts the real credit adjustment to the usage ledger on approval (Q03).
+	// Required when Decision == "approved". If it returns an error, approval MUST fail.
+	CreditFn func(ctx context.Context, rec TopupRequestRecord) (adjustmentID string, err error)
 }
 
 type SQLTopupStore struct {
@@ -90,6 +96,7 @@ func (s *SQLTopupStore) ensureSchema(ctx context.Context) error {
 		request_id VARCHAR(64) PRIMARY KEY,
 		tenant_id VARCHAR(128) NOT NULL,
 		requester_id VARCHAR(128) NOT NULL,
+		policy_id VARCHAR(256) NOT NULL DEFAULT '',
 		scope_type VARCHAR(32) NOT NULL,
 		subject_id VARCHAR(128) NOT NULL,
 		target_period VARCHAR(32) NOT NULL,
@@ -98,6 +105,7 @@ func (s *SQLTopupStore) ensureSchema(ctx context.Context) error {
 		status VARCHAR(32) NOT NULL,
 		reviewer_id VARCHAR(128) NOT NULL DEFAULT '',
 		review_note TEXT NOT NULL DEFAULT '',
+		adjustment_id VARCHAR(256) NOT NULL DEFAULT '',
 		created_at_ms BIGINT NOT NULL,
 		reviewed_at_ms BIGINT NOT NULL DEFAULT 0,
 		credited_at_ms BIGINT NOT NULL DEFAULT 0
@@ -105,8 +113,31 @@ func (s *SQLTopupStore) ensureSchema(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("create usage_topup_requests table: %w", err)
 	}
+	// Idempotent column upgrades for existing tables created before policy_id / adjustment_id
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE usage_topup_requests ADD COLUMN policy_id VARCHAR(256) NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE usage_topup_requests ADD COLUMN adjustment_id VARCHAR(256) NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_usage_topup_tenant_created ON usage_topup_requests (tenant_id, created_at_ms DESC)`)
 	return nil
+}
+
+func (s *SQLTopupStore) resolvePolicyID(ctx context.Context, tenantID, scopeType, subjectID string) string {
+	var policyID string
+	q := fmt.Sprintf(
+		`SELECT policy_id FROM usage_policies WHERE tenant_id = %s AND scope_type = %s AND subject_id = %s AND status = 'active' LIMIT 1`,
+		s.ph(1), s.ph(2), s.ph(3),
+	)
+	if err := s.db.QueryRowContext(ctx, q, tenantID, scopeType, subjectID).Scan(&policyID); err == nil && strings.TrimSpace(policyID) != "" {
+		return strings.TrimSpace(policyID)
+	}
+	// Fallback to tenant-level active policy if no exact scope policy exists
+	qTenant := fmt.Sprintf(
+		`SELECT policy_id FROM usage_policies WHERE tenant_id = %s AND scope_type = 'tenant' AND status = 'active' LIMIT 1`,
+		s.ph(1),
+	)
+	if err := s.db.QueryRowContext(ctx, qTenant, tenantID).Scan(&policyID); err == nil {
+		return strings.TrimSpace(policyID)
+	}
+	return ""
 }
 
 func (s *SQLTopupStore) Create(ctx context.Context, input CreateTopupInput) (TopupRequestRecord, error) {
@@ -133,12 +164,17 @@ func (s *SQLTopupStore) Create(ctx context.Context, input CreateTopupInput) (Top
 	default:
 		return TopupRequestRecord{}, domain.ErrInvalid
 	}
+	policyID := strings.TrimSpace(input.PolicyID)
+	if policyID == "" {
+		policyID = s.resolvePolicyID(ctx, tenantID, scopeType, subjectID)
+	}
 	id := "topup_" + randomHex(8)
 	nowMs := s.now().UnixMilli()
 	rec := TopupRequestRecord{
 		RequestID:           id,
 		TenantID:            tenantID,
 		RequesterID:         requesterID,
+		PolicyID:            policyID,
 		ScopeType:           scopeType,
 		SubjectID:           subjectID,
 		TargetPeriod:        targetPeriod,
@@ -149,14 +185,14 @@ func (s *SQLTopupStore) Create(ctx context.Context, input CreateTopupInput) (Top
 	}
 	q := fmt.Sprintf(
 		`INSERT INTO usage_topup_requests
-		 (request_id, tenant_id, requester_id, scope_type, subject_id, target_period, requested_delta_units, reason, status, reviewer_id, review_note, created_at_ms, reviewed_at_ms, credited_at_ms)
-		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
-		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7),
-		s.ph(8), s.ph(9), s.ph(10), s.ph(11), s.ph(12), s.ph(13), s.ph(14),
+		 (request_id, tenant_id, requester_id, policy_id, scope_type, subject_id, target_period, requested_delta_units, reason, status, reviewer_id, review_note, adjustment_id, created_at_ms, reviewed_at_ms, credited_at_ms)
+		 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8),
+		s.ph(9), s.ph(10), s.ph(11), s.ph(12), s.ph(13), s.ph(14), s.ph(15), s.ph(16),
 	)
 	if _, err := s.db.ExecContext(ctx, q,
-		rec.RequestID, rec.TenantID, rec.RequesterID, rec.ScopeType, rec.SubjectID, rec.TargetPeriod,
-		rec.RequestedDeltaUnits, rec.Reason, rec.Status, "", "", rec.CreatedAtMs, int64(0), int64(0),
+		rec.RequestID, rec.TenantID, rec.RequesterID, rec.PolicyID, rec.ScopeType, rec.SubjectID, rec.TargetPeriod,
+		rec.RequestedDeltaUnits, rec.Reason, rec.Status, "", "", "", rec.CreatedAtMs, int64(0), int64(0),
 	); err != nil {
 		return TopupRequestRecord{}, err
 	}
@@ -196,8 +232,8 @@ func (s *SQLTopupStore) List(ctx context.Context, tenantID, requesterFilter, sta
 
 	offset := (page - 1) * pageSize
 	listSQL := fmt.Sprintf(
-		`SELECT request_id, tenant_id, requester_id, scope_type, subject_id, target_period,
-		        requested_delta_units, reason, status, reviewer_id, review_note,
+		`SELECT request_id, tenant_id, requester_id, policy_id, scope_type, subject_id, target_period,
+		        requested_delta_units, reason, status, reviewer_id, review_note, adjustment_id,
 		        created_at_ms, reviewed_at_ms, credited_at_ms
 		 FROM usage_topup_requests
 		 WHERE %s
@@ -216,9 +252,9 @@ func (s *SQLTopupStore) List(ctx context.Context, tenantID, requesterFilter, sta
 	for rows.Next() {
 		var rec TopupRequestRecord
 		if err := rows.Scan(
-			&rec.RequestID, &rec.TenantID, &rec.RequesterID, &rec.ScopeType, &rec.SubjectID,
+			&rec.RequestID, &rec.TenantID, &rec.RequesterID, &rec.PolicyID, &rec.ScopeType, &rec.SubjectID,
 			&rec.TargetPeriod, &rec.RequestedDeltaUnits, &rec.Reason, &rec.Status,
-			&rec.ReviewerID, &rec.ReviewNote, &rec.CreatedAtMs, &rec.ReviewedAtMs, &rec.CreditedAtMs,
+			&rec.ReviewerID, &rec.ReviewNote, &rec.AdjustmentID, &rec.CreatedAtMs, &rec.ReviewedAtMs, &rec.CreditedAtMs,
 		); err != nil {
 			return TopupPage{}, err
 		}
@@ -242,25 +278,20 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 		return TopupRequestRecord{}, domain.ErrInvalid
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return TopupRequestRecord{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
+	// Step 1: Load and validate state before calling external/ledger credit posting
 	var rec TopupRequestRecord
 	selectSQL := fmt.Sprintf(
-		`SELECT request_id, tenant_id, requester_id, scope_type, subject_id, target_period,
-		        requested_delta_units, reason, status, reviewer_id, review_note,
+		`SELECT request_id, tenant_id, requester_id, policy_id, scope_type, subject_id, target_period,
+		        requested_delta_units, reason, status, reviewer_id, review_note, adjustment_id,
 		        created_at_ms, reviewed_at_ms, credited_at_ms
 		 FROM usage_topup_requests
 		 WHERE tenant_id = %s AND request_id = %s`,
 		s.ph(1), s.ph(2),
 	)
-	if err := tx.QueryRowContext(ctx, selectSQL, tenantID, requestID).Scan(
-		&rec.RequestID, &rec.TenantID, &rec.RequesterID, &rec.ScopeType, &rec.SubjectID,
+	if err := s.db.QueryRowContext(ctx, selectSQL, tenantID, requestID).Scan(
+		&rec.RequestID, &rec.TenantID, &rec.RequesterID, &rec.PolicyID, &rec.ScopeType, &rec.SubjectID,
 		&rec.TargetPeriod, &rec.RequestedDeltaUnits, &rec.Reason, &rec.Status,
-		&rec.ReviewerID, &rec.ReviewNote, &rec.CreatedAtMs, &rec.ReviewedAtMs, &rec.CreditedAtMs,
+		&rec.ReviewerID, &rec.ReviewNote, &rec.AdjustmentID, &rec.CreatedAtMs, &rec.ReviewedAtMs, &rec.CreditedAtMs,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return TopupRequestRecord{}, domain.ErrNotFound
@@ -281,7 +312,27 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 	if decision == "approved" && rec.TargetPeriod != currentPeriod && !input.ConfirmCrossCycle {
 		return TopupRequestRecord{}, fmt.Errorf("cross-period topup requires explicit confirmation: %w", domain.ErrConflict)
 	}
+	if rec.PolicyID == "" {
+		rec.PolicyID = s.resolvePolicyID(ctx, tenantID, rec.ScopeType, rec.SubjectID)
+	}
 
+	// Step 2 (Q03): On approval, MUST post the real credit adjustment to the usage ledger BEFORE marking approved!
+	adjustmentID := ""
+	if decision == "approved" {
+		if input.CreditFn == nil {
+			return TopupRequestRecord{}, fmt.Errorf("real ledger credit posting function is required for topup approval: %w", domain.ErrNotConfigured)
+		}
+		adjID, err := input.CreditFn(ctx, rec)
+		if err != nil {
+			return TopupRequestRecord{}, err
+		}
+		adjustmentID = strings.TrimSpace(adjID)
+		if adjustmentID == "" {
+			return TopupRequestRecord{}, fmt.Errorf("ledger credit posting returned empty adjustment_id: %w", domain.ErrInvalid)
+		}
+	}
+
+	// Step 3: Atomically transition pending -> approved/rejected with optimistic lock
 	nowMs := s.now().UnixMilli()
 	creditedAtMs := int64(0)
 	if decision == "approved" {
@@ -289,12 +340,12 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 	}
 	updateSQL := fmt.Sprintf(
 		`UPDATE usage_topup_requests
-		 SET status = %s, reviewer_id = %s, review_note = %s, reviewed_at_ms = %s, credited_at_ms = %s
+		 SET status = %s, reviewer_id = %s, review_note = %s, policy_id = %s, adjustment_id = %s, reviewed_at_ms = %s, credited_at_ms = %s
 		 WHERE tenant_id = %s AND request_id = %s AND status = 'pending'`,
-		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7),
+		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9),
 	)
-	res, err := tx.ExecContext(ctx, updateSQL,
-		decision, reviewerID, strings.TrimSpace(input.ReviewNote), nowMs, creditedAtMs, tenantID, requestID,
+	res, err := s.db.ExecContext(ctx, updateSQL,
+		decision, reviewerID, strings.TrimSpace(input.ReviewNote), rec.PolicyID, adjustmentID, nowMs, creditedAtMs, tenantID, requestID,
 	)
 	if err != nil {
 		return TopupRequestRecord{}, err
@@ -303,12 +354,10 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 	if affected == 0 {
 		return TopupRequestRecord{}, domain.ErrConflict
 	}
-	if err := tx.Commit(); err != nil {
-		return TopupRequestRecord{}, err
-	}
 	rec.Status = decision
 	rec.ReviewerID = reviewerID
 	rec.ReviewNote = strings.TrimSpace(input.ReviewNote)
+	rec.AdjustmentID = adjustmentID
 	rec.ReviewedAtMs = nowMs
 	rec.CreditedAtMs = creditedAtMs
 	return rec, nil
