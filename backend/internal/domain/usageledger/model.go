@@ -1074,7 +1074,7 @@ func ValidIdentity(value string) bool {
 }
 
 func ValidProtocol(value string) bool {
-	return value == "openai_responses" || value == "openai_chat" || value == "anthropic_messages"
+	return value == "openai_responses" || value == "openai_chat" || value == "anthropic_messages" || value == "google_generate_content"
 }
 
 type adjustmentReason string
