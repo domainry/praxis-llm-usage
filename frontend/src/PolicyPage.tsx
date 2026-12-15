@@ -185,7 +185,7 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 
 	return <main className="pu-page">
 		<header className="pu-page-header">
-			<div><h1>{t.text("policyTitle")}</h1><p className="pu-page-description">{t.text("policyDescription")}</p></div>
+			<div className="praxis-title"><h1>{t.text("policyTitle")}</h1><praxis-tip label={t.text("policyTitle")} text={t.text("policyDescription")} /></div>
 			<div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
 				<Button variant={activeTab === "policies" ? "primary" : "ghost"} onClick={() => setActiveTab("policies")}>{t.text("policyTitle")}</Button>
 				<Button variant={activeTab === "topups" ? "primary" : "ghost"} onClick={() => setActiveTab("topups")}>追加额度审批</Button>

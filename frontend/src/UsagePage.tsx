@@ -133,9 +133,9 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
   return (
     <main className="pu-page">
       <header className="pu-page-header">
-        <div>
+        <div className="praxis-title">
           <h1>{t.text(scope === "own" ? "ownTitle" : "tenantTitle")}</h1>
-          <p className="pu-page-description">{t.text(scope === "own" ? "ownDescription" : "tenantDescription")}</p>
+          <praxis-tip label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")} text={t.text(scope === "own" ? "ownDescription" : "tenantDescription")} />
         </div>
         <label className="pu-range-control">
           <span>{t.text("rangeLabel")}</span>

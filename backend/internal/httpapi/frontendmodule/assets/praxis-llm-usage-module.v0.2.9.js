@@ -20320,9 +20320,9 @@ function y2({ host: n, scope: a }) {
   }
   return /* @__PURE__ */ m.jsxs("main", { className: "pu-page", children: [
     /* @__PURE__ */ m.jsxs("header", { className: "pu-page-header", children: [
-      /* @__PURE__ */ m.jsxs("div", { children: [
+      /* @__PURE__ */ m.jsxs("div", { className: "praxis-title", children: [
         /* @__PURE__ */ m.jsx("h1", { children: o.text(a === "own" ? "ownTitle" : "tenantTitle") }),
-        /* @__PURE__ */ m.jsx("p", { className: "pu-page-description", children: o.text(a === "own" ? "ownDescription" : "tenantDescription") })
+        /* @__PURE__ */ m.jsx("praxis-tip", { label: o.text(a === "own" ? "ownTitle" : "tenantTitle"), text: o.text(a === "own" ? "ownDescription" : "tenantDescription") })
       ] }),
       /* @__PURE__ */ m.jsxs("label", { className: "pu-range-control", children: [
         /* @__PURE__ */ m.jsx("span", { children: o.text("rangeLabel") }),
@@ -20809,9 +20809,9 @@ function R2({ host: n }) {
   }
   return /* @__PURE__ */ m.jsxs("main", { className: "pu-page", children: [
     /* @__PURE__ */ m.jsxs("header", { className: "pu-page-header", children: [
-      /* @__PURE__ */ m.jsxs("div", { children: [
+      /* @__PURE__ */ m.jsxs("div", { className: "praxis-title", children: [
         /* @__PURE__ */ m.jsx("h1", { children: a.text("policyTitle") }),
-        /* @__PURE__ */ m.jsx("p", { className: "pu-page-description", children: a.text("policyDescription") })
+        /* @__PURE__ */ m.jsx("praxis-tip", { label: a.text("policyTitle"), text: a.text("policyDescription") })
       ] }),
       /* @__PURE__ */ m.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center" }, children: [
         /* @__PURE__ */ m.jsx(Be, { variant: ge === "policies" ? "primary" : "ghost", onClick: () => he("policies"), children: a.text("policyTitle") }),
@@ -21172,7 +21172,7 @@ function Wu(n) {
 function bb(n, a) {
   return a.status === 409 ? n.text("conflictMessage") : a.status === 429 ? n.text("rateLimitMessage") : a.status === 401 || a.status === 403 ? n.text("permissionDenied") : a.code === "identity_unavailable" || a.code === "rate_limit_unavailable" ? n.text("identityUnavailable") : n.text("unavailable");
 }
-const es = "praxis-llm-usage-module-v0.2.8";
+const es = "praxis-llm-usage-module-v0.2.9";
 let Va = 0;
 function Sb(n, a, o) {
   if (!(n instanceof HTMLElement)) throw new TypeError("Praxis Usage mount container is invalid");
@@ -21217,7 +21217,7 @@ var n0;
 (n0 = window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__) == null || n0.register({
   moduleKey: "praxis-llm-usage",
   ownerService: "praxis-llm-usage",
-  version: "0.2.8",
+  version: "0.2.9",
   exports: { mountPraxisUsageOwnModule: D2, mountPraxisUsageTenantModule: M2, mountPraxisUsagePolicyModule: N2 }
 });
 export {
