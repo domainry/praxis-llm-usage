@@ -632,3 +632,43 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function invalidResponse(): never {
   throw new ApiFailure(502, "invalid_response");
 }
+
+export interface ZeroUsageAccountRow {
+  userId: string;
+  displayName?: string;
+  matchedScope: string;
+  matchedPolicyId: string;
+  effectiveCredits: number;
+  adjustedCredits: number;
+  usedCredits: number;
+  remainingCredits: number;
+  invocationCount: number;
+}
+
+export async function listZeroUsageAccounts(
+  host: PraxisUsageHost,
+  period = "monthly",
+  signal?: AbortSignal,
+): Promise<ZeroUsageAccountRow[]> {
+  const response = await host.request({
+    audience: usageAudience,
+    path: `${basePath}/zero-usage-accounts?period=${encodeURIComponent(period)}`,
+    init: { method: "GET", headers: { Accept: "application/json" }, signal },
+  });
+  const data = (await responseJSON(response)) as Record<string, unknown>;
+  const items = Array.isArray(data.items) ? data.items : [];
+  return items.map((raw) => {
+    const r = raw as Record<string, unknown>;
+    return {
+      userId: String(r.user_id ?? ""),
+      displayName: r.display_name ? String(r.display_name) : undefined,
+      matchedScope: String(r.matched_scope ?? ""),
+      matchedPolicyId: String(r.matched_policy_id ?? ""),
+      effectiveCredits: Number(r.effective_credits ?? 0),
+      adjustedCredits: Number(r.adjusted_credits ?? 0),
+      usedCredits: Number(r.used_credits ?? 0),
+      remainingCredits: Number(r.remaining_credits ?? 0),
+      invocationCount: Number(r.invocation_count ?? 0),
+    };
+  });
+}

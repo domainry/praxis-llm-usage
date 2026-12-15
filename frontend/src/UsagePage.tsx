@@ -12,17 +12,19 @@ import {
   getUsageOverview,
   listUsageInvocations,
   listUsageLedger,
+  listZeroUsageAccounts,
   type CursorPage,
   type UsageInvocation,
   type UsageLedgerEntry,
   type UsageOverview,
   type UsageRange,
+  type ZeroUsageAccountRow,
 } from "./project-client";
 import { Badge, Button, Checkbox, InspectorPane, Popover, PopoverContent, PopoverTrigger, RowActions, Select } from "./components/ui";
 import { usageCapabilities, type PraxisUsageHost, type UsageScope } from "./contracts";
 import { translator, type Translator } from "./i18n";
 
-type Surface = "invocations" | "ledger";
+type Surface = "invocations" | "ledger" | "quotas";
 type LoadState<T> = { loading: boolean; value?: T; error?: ApiFailure };
 type CursorNavigation = { pageIndex: number; cursors: Array<string | undefined> };
 
@@ -37,6 +39,7 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
   const [overview, setOverview] = useState<LoadState<UsageOverview>>({ loading: true });
   const [invocations, setInvocations] = useState<LoadState<CursorPage<UsageInvocation>>>({ loading: true });
   const [ledger, setLedger] = useState<LoadState<CursorPage<UsageLedgerEntry>>>({ loading: false });
+  const [zeroUsage, setZeroUsage] = useState<{ loading: boolean; items: ZeroUsageAccountRow[]; error?: string }>({ loading: false, items: [] });
   const [invocationNavigation, setInvocationNavigation] = useState<CursorNavigation>(initialNavigation);
   const [ledgerNavigation, setLedgerNavigation] = useState<CursorNavigation>(initialNavigation);
   const [invocationPageSize, setInvocationPageSize] = useState(20);
@@ -90,6 +93,19 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
     return () => controller.abort();
   }, [authorized, host, scope, ledgerAttempt, ledgerNavigation, ledgerPageSize, range, surface]);
 
+  useEffect(() => {
+    if (!authorized || surface !== "quotas") return;
+    const controller = new AbortController();
+    setZeroUsage((cur) => ({ ...cur, loading: true, error: undefined }));
+    void listZeroUsageAccounts(host, "monthly", controller.signal).then(
+      (items) => setZeroUsage({ loading: false, items }),
+      (error: unknown) => {
+        if (!controller.signal.aborted) setZeroUsage((cur) => ({ ...cur, loading: false, error: error instanceof Error ? error.message : String(error) }));
+      },
+    );
+    return () => controller.abort();
+  }, [authorized, host, surface]);
+
   if (!authorized) {
     return <main className="pu-page"><StateMessage kind="denied" message={t.text("permissionDenied")} /></main>;
   }
@@ -140,6 +156,7 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
       <div data-praxis-tabs role="tablist" aria-label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")}>
             <Button variant="ghost" role="tab" id="usage-invocations" aria-controls="usage-panel" tabIndex={surface === "invocations" ? 0 : -1} aria-selected={surface === "invocations"} onClick={() => setSurface("invocations")}>{t.text("invocationsTab")}</Button>
             <Button variant="ghost" role="tab" id="usage-ledger" aria-controls="usage-panel" tabIndex={surface === "ledger" ? 0 : -1} aria-selected={surface === "ledger"} onClick={() => setSurface("ledger")}>{t.text("ledgerTab")}</Button>
+            <Button variant="ghost" role="tab" id="usage-quotas" aria-controls="usage-panel" tabIndex={surface === "quotas" ? 0 : -1} aria-selected={surface === "quotas"} onClick={() => setSurface("quotas")}>账户额度明细</Button>
           </div>
       <section className="pu-workspace" id="usage-panel" role="tabpanel" aria-labelledby={`usage-${surface}`}>
         {surface === "invocations" ? (
@@ -154,7 +171,7 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
             onSelect={(item) => setSelectedInvocation((c) => (c?.invocationId === item.invocationId ? undefined : item))}
             onRetry={retryActive}
           />
-        ) : (
+        ) : surface === "ledger" ? (
           <LedgerSurface
             state={ledger}
             navigation={ledgerNavigation}
@@ -165,6 +182,26 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
             onSelect={(item) => setSelectedLedger((c) => (c?.entryId === item.entryId ? undefined : item))}
             onRetry={retryActive}
           />
+        ) : (
+          <div className="pu-table-boundary" aria-busy={zeroUsage.loading}>
+            <table className="pu-table">
+              <thead><tr><th>账号</th><th>命中规则</th><th>生效范围</th><th>有效总额</th><th>已用</th><th>可用余额</th></tr></thead>
+              <tbody>
+                {zeroUsage.error ? <tr><td colSpan={6}><div className="pu-state pu-state--error">{zeroUsage.error}</div></td></tr> : null}
+                {!zeroUsage.loading && !zeroUsage.error && zeroUsage.items.length === 0 ? <tr><td colSpan={6}><div className="pu-state pu-state--empty">暂无额度账号数据</div></td></tr> : null}
+                {zeroUsage.items.map((row) => (
+                  <tr key={row.userId}>
+                    <td><strong>{row.displayName || row.userId}</strong> <small>{row.userId}</small></td>
+                    <td><code>{row.matchedPolicyId || "未命中策略"}</code></td>
+                    <td>{row.matchedScope || "-"}</td>
+                    <td>{t.number(row.effectiveCredits)}</td>
+                    <td>{t.number(row.usedCredits)}</td>
+                    <td><strong>{t.number(row.remainingCredits)}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 

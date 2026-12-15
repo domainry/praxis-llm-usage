@@ -5,8 +5,8 @@
   "version": "0.2.7",
   "shell_contract_version": "praxis-console-shell-v1",
   "frontend_entry": "/praxis/modules/praxis-llm-usage/0.2.7/praxis-llm-usage-module.v0.2.7.js",
-  "content_digest_sha256": "1bb2646dadea2fb1a3edb55a4563ff290ae6e900d28cf442b54b3d727dbd4cea",
-  "integrity": "sha256-G7Jkba3qL7Gj7bVaRWP/KQrm6QDSjPRCtUs9cn29TOo=",
+  "content_digest_sha256": "32517349a990b0f96fdb3adda8733b99031dd2e0bb7429dc2b18e8870a83fd2a",
+  "integrity": "sha256-MlFzSamQsPlv2zrdqHM7mQMd0uC7dCncKxjohwqD/So=",
   "routes": [
     {
       "path": "/usage/me",
