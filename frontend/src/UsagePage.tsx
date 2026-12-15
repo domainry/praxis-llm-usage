@@ -130,6 +130,69 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
     else setLedgerAttempt((value) => value + 1);
   }
 
+  function exportCSV() {
+    let headers: string[] = [];
+    let rows: Array<Array<string | number>> = [];
+    let filename = `praxis-usage-${surface}-${days}d.csv`;
+    if (surface === "invocations") {
+      headers = ["Invocation ID", "Time", "Route", "Model", "Outcome", "Input Tokens", "Output Tokens", "Total Credits"];
+      rows = (invocations.value?.items ?? []).map((item) => [
+        item.invocationId,
+        new Date(item.occurredAtMs).toISOString(),
+        item.routeKey,
+        item.providerModel,
+        item.outcome,
+        item.tokens.input,
+        item.tokens.output,
+        item.chargedCreditUnits,
+      ]);
+    } else if (surface === "ledger") {
+      headers = ["Entry ID", "Time", "Type", "Reference", "Delta Credits"];
+      rows = (ledger.value?.items ?? []).map((item) => [
+        item.entryId,
+        new Date(item.createdAtMs).toISOString(),
+        item.entryType,
+        item.referenceId,
+        item.creditDeltaUnits,
+      ]);
+    } else {
+      headers = ["User ID", "Display Name", "Policy", "Scope", "Effective Credits", "Used Credits", "Remaining Credits"];
+      rows = zeroUsage.items.map((row) => [
+        row.userId,
+        row.displayName || row.userId,
+        row.matchedPolicyId || "",
+        row.matchedScope || "",
+        row.effectiveCredits,
+        row.usedCredits,
+        row.remainingCredits,
+      ]);
+    }
+    const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const csv = "\uFEFF" + [headers.map(escape).join(","), ...rows.map((r) => r.map(escape).join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  const modelBreakdown = useMemo(() => {
+    const items = invocations.value?.items ?? [];
+    const totals = new Map<string, { tokens: number; count: number }>();
+    for (const item of items) {
+      const key = item.providerModel || item.routeKey || "unknown";
+      const prev = totals.get(key) ?? { tokens: 0, count: 0 };
+      prev.tokens += item.tokens.input + item.tokens.output;
+      prev.count += 1;
+      totals.set(key, prev);
+    }
+    return [...totals.entries()].sort((a, b) => b[1].tokens - a[1].tokens).slice(0, 5);
+  }, [invocations.value]);
+
   return (
     <main className="pu-page">
       <header className="pu-page-header">
@@ -137,23 +200,50 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
           <h1>{t.text(scope === "own" ? "ownTitle" : "tenantTitle")}</h1>
           <praxis-tip label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")} text={t.text(scope === "own" ? "ownDescription" : "tenantDescription")} />
         </div>
-        <label className="pu-range-control">
-          <span>{t.text("rangeLabel")}</span>
-          <Select
-            aria-label={t.text("rangeLabel")}
-            value={days}
-            onChange={(event) => changeRange(Number(event.target.value))}
-            options={[
-              { value: 7, label: t.text("range7") },
-              { value: 30, label: t.text("range30") },
-              { value: 90, label: t.text("range90") },
-            ]}
-          />
-          <small className="pu-authority-range">{t.dateTime(range.fromMs)} – {t.dateTime(range.toMs)}</small>
-        </label>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <label className="pu-range-control">
+            <span>{t.text("rangeLabel")}</span>
+            <Select
+              aria-label={t.text("rangeLabel")}
+              value={days}
+              onChange={(event) => changeRange(Number(event.target.value))}
+              options={[
+                { value: 7, label: t.text("range7") },
+                { value: 30, label: t.text("range30") },
+                { value: 90, label: t.text("range90") },
+              ]}
+            />
+            <small className="pu-authority-range">{t.dateTime(range.fromMs)} – {t.dateTime(range.toMs)}</small>
+          </label>
+          <Button type="button" onClick={exportCSV}>导出 CSV</Button>
+        </div>
       </header>
 
       <OverviewStrip state={overview} scope={scope} t={t} onRetry={() => setOverviewAttempt((value) => value + 1)} />
+
+      {modelBreakdown.length > 0 ? (
+        <section style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }} aria-label="模型消耗分布">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+            <strong style={{ fontSize: "13.5px", color: "#0f172a" }}>当前页模型消耗 Top {modelBreakdown.length}</strong>
+            <small style={{ color: "#64748b", fontSize: "12px" }}>按输入 + 输出 Token 汇总</small>
+          </div>
+          <div style={{ display: "grid", gap: "8px" }}>
+            {modelBreakdown.map(([model, stats]) => {
+              const maxTokens = Math.max(1, modelBreakdown[0]?.[1].tokens ?? 1);
+              const pct = Math.max(4, Math.round((stats.tokens / maxTokens) * 100));
+              return (
+                <div key={model} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 180px) 1fr auto", alignItems: "center", gap: "10px", fontSize: "12.5px" }}>
+                  <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={model}>{model}</span>
+                  <div style={{ height: "8px", borderRadius: "999px", background: "#f1f5f9", overflow: "hidden" }}>
+                    <div style={{ width: `${pct}%`, height: "100%", borderRadius: "999px", background: "linear-gradient(90deg, #3b82f6, #2563eb)" }} />
+                  </div>
+                  <span style={{ color: "#475569", whiteSpace: "nowrap" }}>{t.number(stats.tokens)} tokens · {stats.count} 次</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <div data-praxis-tabs role="tablist" aria-label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")}>
             <Button variant="ghost" role="tab" id="usage-invocations" aria-controls="usage-panel" tabIndex={surface === "invocations" ? 0 : -1} aria-selected={surface === "invocations"} onClick={() => setSurface("invocations")}>{t.text("invocationsTab")}</Button>
