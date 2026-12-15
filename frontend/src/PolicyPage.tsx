@@ -4,11 +4,15 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
 	ApiFailure,
 	adjustUsageCredits,
+	createTopupRequest,
 	createUsagePolicy,
+	listTopupRequests,
 	listUsagePolicies,
+	reviewTopupRequest,
 	updateUsagePolicy,
 	type CreatePolicyInput,
 	type PolicyScopeType,
+	type TopupRequest,
 	type UsagePolicy,
 } from "./project-client";
 import { Badge, Button, Dialog, Input, ModalContent, RowActions, Select, Textarea, type RowActionItem } from "./components/ui";
@@ -36,6 +40,15 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 	const [togglingId, setTogglingId] = useState<string>();
 	const [toggleError, setToggleError] = useState<string>();
 	const [notice, setNotice] = useState("");
+	const [activeTab, setActiveTab] = useState<"policies" | "topups">("policies");
+	const [topups, setTopups] = useState<{ loading: boolean; items: TopupRequest[]; total: number; error?: string }>({ loading: false, items: [], total: 0 });
+	const [topupPage, setTopupPage] = useState(1);
+	const [topupPageSize, setTopupPageSize] = useState(20);
+	const [topupStatus, setTopupStatus] = useState("");
+	const [topupAttempt, setTopupAttempt] = useState(0);
+	const [topupFormOpen, setTopupFormOpen] = useState(false);
+	const [topupDraft, setTopupDraft] = useState({ scopeType: "user" as PolicyScopeType, subjectId: "", targetPeriod: new Date().toISOString().slice(0, 7), requestedDeltaUnits: "500", reason: "" });
+	const [topupBusy, setTopupBusy] = useState(false);
 	const createTriggerRef = useRef<HTMLButtonElement>(null);
 	const editTriggerRef = useRef<HTMLButtonElement>(null);
 	const adjustmentTriggerRef = useRef<HTMLButtonElement>(null);
@@ -54,6 +67,61 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 		);
 		return () => controller.abort();
 	}, [attempt, canManage, host, cursors, pageIndex, pageSize]);
+
+	useEffect(() => {
+		if (!canManage || activeTab !== "topups") return;
+		const controller = new AbortController();
+		setTopups((cur) => ({ ...cur, loading: true, error: undefined }));
+		void listTopupRequests(host, { page: topupPage, pageSize: topupPageSize, status: topupStatus || undefined, scope: "tenant" }, controller.signal).then(
+			(res) => setTopups({ loading: false, items: res.items, total: res.total }),
+			(error: unknown) => {
+				if (!controller.signal.aborted) setTopups((cur) => ({ ...cur, loading: false, error: error instanceof Error ? error.message : String(error) }));
+			},
+		);
+		return () => controller.abort();
+	}, [activeTab, canManage, host, topupPage, topupPageSize, topupStatus, topupAttempt]);
+
+	async function submitTopup(event: React.FormEvent) {
+		event.preventDefault();
+		const delta = Number(topupDraft.requestedDeltaUnits);
+		if (!Number.isFinite(delta) || delta <= 0 || !topupDraft.reason.trim()) {
+			setToggleError("请填写大于 0 的追加额度和申请原因");
+			return;
+		}
+		setTopupBusy(true);
+		setToggleError(undefined);
+		try {
+			await createTopupRequest(host, {
+				scopeType: topupDraft.scopeType,
+				subjectId: topupDraft.subjectId.trim(),
+				targetPeriod: topupDraft.targetPeriod.trim(),
+				requestedDeltaUnits: delta,
+				reason: topupDraft.reason.trim(),
+			});
+			setTopupFormOpen(false);
+			setTopupDraft((cur) => ({ ...cur, subjectId: "", reason: "" }));
+			setNotice("追加额度申请已提交");
+			setTopupAttempt((v) => v + 1);
+		} catch (err) {
+			setToggleError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setTopupBusy(false);
+		}
+	}
+
+	async function handleReviewTopup(req: TopupRequest, decision: "approved" | "rejected") {
+		setTopupBusy(true);
+		setToggleError(undefined);
+		try {
+			await reviewTopupRequest(host, req.requestId, { decision, reviewNote: decision === "approved" ? "已审批通过" : "已驳回" });
+			setNotice(decision === "approved" ? "已批准追加额度申请" : "已驳回追加额度申请");
+			setTopupAttempt((v) => v + 1);
+		} catch (err) {
+			setToggleError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setTopupBusy(false);
+		}
+	}
 
 	const filtered = useMemo(() => {
 		const term = search.trim().toLowerCase();
@@ -118,11 +186,77 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 	return <main className="pu-page">
 		<header className="pu-page-header">
 			<div><h1>{t.text("policyTitle")}</h1><p className="pu-page-description">{t.text("policyDescription")}</p></div>
-				<Button ref={createTriggerRef} variant="primary" onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" size={16} />{t.text("createPolicy")}</Button>
+			<div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+				<Button variant={activeTab === "policies" ? "primary" : "ghost"} onClick={() => setActiveTab("policies")}>{t.text("policyTitle")}</Button>
+				<Button variant={activeTab === "topups" ? "primary" : "ghost"} onClick={() => setActiveTab("topups")}>追加额度审批</Button>
+				{activeTab === "policies" ? (
+					<Button ref={createTriggerRef} variant="primary" onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" size={16} />{t.text("createPolicy")}</Button>
+				) : (
+					<Button variant="primary" onClick={() => setTopupFormOpen((v) => !v)}><Plus aria-hidden="true" size={16} />发起追加申请</Button>
+				)}
+			</div>
 		</header>
 
 		{notice ? <div className="pu-notice" role="status">{notice}</div> : null}
 		{toggleError ? <div className="pu-inline-error" role="alert">{toggleError}</div> : null}
+		{activeTab === "topups" ? (
+			<section className="pu-workspace" aria-label="追加额度审批">
+				{topupFormOpen ? (
+					<form className="pu-form" onSubmit={submitTopup} style={{ padding: "12px", marginBottom: "12px", border: "1px solid var(--border, #e2e8f0)", borderRadius: "8px" }}>
+						<div className="pu-form-grid">
+							<label>{t.text("scope")}<Select value={topupDraft.scopeType} onChange={(e) => setTopupDraft({ ...topupDraft, scopeType: e.target.value as PolicyScopeType })} options={[{ value: "user", label: t.text("scopeUser") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "tenant", label: t.text("scopeTenant") }]} /></label>
+							<label>{t.text("subjectId")}<Input value={topupDraft.subjectId} onChange={(e) => setTopupDraft({ ...topupDraft, subjectId: e.target.value })} placeholder="user / org / role ID" /></label>
+							<label>目标周期<Input value={topupDraft.targetPeriod} onChange={(e) => setTopupDraft({ ...topupDraft, targetPeriod: e.target.value })} placeholder="2026-12" /></label>
+							<label>追加额度<Input inputMode="numeric" value={topupDraft.requestedDeltaUnits} onChange={(e) => setTopupDraft({ ...topupDraft, requestedDeltaUnits: e.target.value })} /></label>
+						</div>
+						<label>申请原因<Input value={topupDraft.reason} onChange={(e) => setTopupDraft({ ...topupDraft, reason: e.target.value })} placeholder="请说明业务用途与周期需求" /></label>
+						<div className="pu-modal-actions">
+							<Button type="button" onClick={() => setTopupFormOpen(false)} disabled={topupBusy}>{t.text("cancel")}</Button>
+							<Button variant="primary" type="submit" disabled={topupBusy}>提交申请</Button>
+						</div>
+					</form>
+				) : null}
+				<div className="pu-policy-toolbar">
+					<Select aria-label="审批状态" value={topupStatus} onChange={(e) => { setTopupStatus(e.target.value); setTopupPage(1); }} options={[{ value: "", label: "全部状态" }, { value: "pending", label: "待审批" }, { value: "approved", label: "已通过" }, { value: "rejected", label: "已驳回" }]} />
+					<Button onClick={() => setTopupAttempt((v) => v + 1)} disabled={topups.loading}><RefreshCw aria-hidden="true" size={15} />{t.text("refresh")}</Button>
+				</div>
+				<div className="pu-table-boundary" aria-busy={topups.loading}>
+					<table className="pu-table">
+						<thead><tr><th>申请 ID</th><th>范围 / 对象</th><th>周期</th><th>追加额度</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
+						<tbody>
+							{topups.error ? <tr><td colSpan={7}><div className="pu-state pu-state--error">{topups.error}</div></td></tr> : null}
+							{!topups.loading && !topups.error && topups.items.length === 0 ? <tr><td colSpan={7}><div className="pu-state pu-state--empty">暂无追加额度申请</div></td></tr> : null}
+							{topups.items.map((req) => (
+								<tr key={req.requestId}>
+									<td><code>{req.requestId}</code></td>
+									<td><strong>{req.scopeType}</strong>{req.subjectId ? <small> / {req.subjectId}</small> : null}</td>
+									<td>{req.targetPeriod}</td>
+									<td>+{t.number(req.requestedDeltaUnits)}</td>
+									<td>{req.reason}</td>
+									<td><Badge tone={req.status === "approved" ? "success" : req.status === "rejected" ? "danger" : "neutral"}>{req.status}</Badge></td>
+									<td>
+										{req.status === "pending" && canAdjust ? (
+											<RowActions moreLabel={t.text("moreActions")} actions={[
+												{ key: "approve", label: "通过", disabled: topupBusy, onClick: () => { void handleReviewTopup(req, "approved"); } },
+												{ key: "reject", label: "驳回", variant: "danger", disabled: topupBusy, onClick: () => { void handleReviewTopup(req, "rejected"); } },
+											]} />
+										) : <span>{req.reviewerId || "-"}</span>}
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
+				<footer className="pu-pagination">
+					<span>共 {topups.total} 条 · 第 {topupPage} 页</span>
+					<div className="pu-pagination__controls">
+						<label><span>{t.text("rowsPerPage")}</span><Select aria-label={t.text("rowsPerPage")} value={topupPageSize} onChange={(e) => { setTopupPageSize(Number(e.target.value)); setTopupPage(1); }} options={[{ value: 10, label: "10" }, { value: 20, label: "20" }, { value: 50, label: "50" }]} /></label>
+						<Button disabled={topupPage <= 1 || topups.loading} onClick={() => setTopupPage((p) => Math.max(1, p - 1))}>{t.text("previous")}</Button>
+						<Button disabled={topupPage * topupPageSize >= topups.total || topups.loading} onClick={() => setTopupPage((p) => p + 1)}>{t.text("next")}</Button>
+					</div>
+				</footer>
+			</section>
+		) : (
 		<section className="pu-workspace" aria-label={t.text("policyTitle")}>
 			<div className="pu-policy-toolbar">
 				<label><span className="pu-sr-only">{t.text("searchPolicies")}</span><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t.text("searchThisPage")} type="search" /></label>
@@ -143,6 +277,8 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 					options={[
 						{ value: "all", label: t.text("allScopes") },
 						{ value: "tenant", label: t.text("scopeTenant") },
+						{ value: "organization", label: t.text("scopeOrgUnit") },
+						{ value: "role", label: t.text("scopeRole") },
 						{ value: "user", label: t.text("scopeUser") },
 					]}
 				/>
@@ -159,6 +295,7 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 			</div>
 			{(state.items.length > 0 || pageIndex > 0) && <footer className="pu-pagination"><span>{t.text("pageNumber", { page: pageIndex + 1 })}</span><div className="pu-pagination__controls"><label><span>{t.text("rowsPerPage")}</span><Select aria-label={t.text("rowsPerPage")} value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPageIndex(0); setCursors([undefined]); }} options={[{ value: 10, label: "10" }, { value: 20, label: "20" }, { value: 50, label: "50" }, { value: 100, label: "100" }]} /></label><Button disabled={pageIndex === 0 || state.loading} onClick={() => setPageIndex((value) => Math.max(0, value - 1))}>{t.text("previous")}</Button><Button disabled={!state.nextCursor || state.loading} onClick={() => { if (!state.nextCursor) return; const next = pageIndex + 1; setCursors((current) => { const values = current.slice(0, next); values[next] = state.nextCursor; return values; }); setPageIndex(next); }}>{t.text("next")}</Button></div></footer>}
 		</section>
+		)}
 			<PolicyDialog open={createOpen} onOpenChange={setCreateOpen} host={host} t={t} restoreFocusRef={createTriggerRef} onComplete={() => completed(t.text("policySaved"))} />
 			<PolicyDialog open={Boolean(editing)} onOpenChange={(open) => { if (!open) setEditing(undefined); }} host={host} t={t} policy={editing} restoreFocusRef={editTriggerRef} onComplete={() => completed(t.text("policySaved"))} />
 			<AdjustmentDialog open={Boolean(adjusting)} onOpenChange={(open) => { if (!open) setAdjusting(undefined); }} host={host} t={t} policy={adjusting} restoreFocusRef={adjustmentTriggerRef} onComplete={() => completed(t.text("adjustmentSaved"))} />

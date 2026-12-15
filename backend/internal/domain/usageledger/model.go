@@ -220,7 +220,7 @@ func (policy Policy) Validate() error {
 		if policy.SubjectID != "" {
 			return ErrInvalid
 		}
-	case ScopeUser:
+	case ScopeOrganization, ScopeRole, ScopeUser:
 		if !ValidIdentity(policy.SubjectID) {
 			return ErrInvalid
 		}

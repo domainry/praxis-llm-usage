@@ -202,6 +202,120 @@ export async function adjustUsageCredits(host: PraxisUsageHost, input: AdjustCre
   await responseJSON(response);
 }
 
+export interface TopupRequest {
+  requestId: string;
+  tenantId: string;
+  requesterId: string;
+  scopeType: PolicyScopeType;
+  subjectId: string;
+  targetPeriod: string;
+  requestedDeltaUnits: number;
+  reason: string;
+  status: string;
+  reviewerId?: string;
+  reviewNote?: string;
+  createdAtMs: number;
+  reviewedAtMs?: number;
+  creditedAtMs?: number;
+}
+
+export interface TopupPage {
+  items: TopupRequest[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export async function listTopupRequests(
+  host: PraxisUsageHost,
+  options: { page?: number; pageSize?: number; status?: string; scope?: "own" | "tenant" } = {},
+  signal?: AbortSignal,
+): Promise<TopupPage> {
+  const query = new URLSearchParams();
+  query.set("page", String(options.page ?? 1));
+  query.set("page_size", String(options.pageSize ?? 20));
+  if (options.status) query.set("status", options.status);
+  if (options.scope) query.set("scope", options.scope);
+  const response = await host.request({
+    audience: usageAudience,
+    path: `${basePath}/topup-requests?${query.toString()}`,
+    init: { method: "GET", headers: { Accept: "application/json" }, signal },
+  });
+  const data = await responseJSON(response) as Record<string, unknown>;
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  return {
+    items: rawItems.map((raw) => {
+      const r = raw as Record<string, unknown>;
+      return {
+        requestId: String(r.request_id ?? ""),
+        tenantId: String(r.tenant_id ?? ""),
+        requesterId: String(r.requester_id ?? ""),
+        scopeType: (String(r.scope_type ?? "user") as PolicyScopeType),
+        subjectId: String(r.subject_id ?? ""),
+        targetPeriod: String(r.target_period ?? ""),
+        requestedDeltaUnits: Number(r.requested_delta_units ?? 0),
+        reason: String(r.reason ?? ""),
+        status: String(r.status ?? "pending"),
+        reviewerId: r.reviewer_id ? String(r.reviewer_id) : undefined,
+        reviewNote: r.review_note ? String(r.review_note) : undefined,
+        createdAtMs: Number(r.created_at_ms ?? 0),
+        reviewedAtMs: r.reviewed_at_ms ? Number(r.reviewed_at_ms) : undefined,
+        creditedAtMs: r.credited_at_ms ? Number(r.credited_at_ms) : undefined,
+      };
+    }),
+    total: Number(data.total ?? 0),
+    page: Number(data.page ?? 1),
+    pageSize: Number(data.page_size ?? 20),
+  };
+}
+
+export async function createTopupRequest(
+  host: PraxisUsageHost,
+  input: { scopeType: PolicyScopeType; subjectId: string; targetPeriod: string; requestedDeltaUnits: number; reason: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await host.request({
+    audience: usageAudience,
+    path: `${basePath}/topup-requests`,
+    init: {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope_type: input.scopeType,
+        subject_id: input.subjectId,
+        target_period: input.targetPeriod,
+        requested_delta_units: input.requestedDeltaUnits,
+        reason: input.reason,
+      }),
+      signal,
+    },
+  });
+  await responseJSON(response);
+}
+
+export async function reviewTopupRequest(
+  host: PraxisUsageHost,
+  requestId: string,
+  input: { decision: "approved" | "rejected"; reviewNote?: string; confirmCrossCycle?: boolean },
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await host.request({
+    audience: usageAudience,
+    path: `${basePath}/topup-requests/${encodeURIComponent(requestId)}/review`,
+    init: {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        decision: input.decision,
+        review_note: input.reviewNote ?? "",
+        confirm_cross_cycle: Boolean(input.confirmCrossCycle),
+      }),
+      signal,
+    },
+  });
+  await responseJSON(response);
+}
+
 function requestUsage(
   host: PraxisUsageHost,
   scope: UsageScope,

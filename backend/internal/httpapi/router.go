@@ -19,6 +19,7 @@ type RouterDependencies struct {
 	Service          http.Handler
 	Monitoring       http.Handler
 	Management       http.Handler
+	Topup            http.Handler
 	BrowserIdentity  http.Handler
 	PermissionUsages http.Handler
 }
@@ -49,6 +50,10 @@ func NewRouter(dependencies RouterDependencies) (http.Handler, error) {
 			return nil, errors.New("usage management HTTP dependencies are incomplete")
 		}
 		router.Handle(usage.ManagementBasePath+"/", dependencies.Management)
+		if dependencies.Topup != nil {
+			router.Handle(usage.ManagementTopupBasePath, dependencies.Topup)
+			router.Handle(usage.ManagementTopupBasePath+"/", dependencies.Topup)
+		}
 		router.Handle(browseridentity.BasePath+"/", dependencies.BrowserIdentity)
 	}
 	return tracecontext.WrapW3CTraceparent(router), nil

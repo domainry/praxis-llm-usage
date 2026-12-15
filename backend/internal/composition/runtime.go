@@ -149,6 +149,19 @@ func buildWithOptions(
 			return nil, managementErr
 		}
 		routerDependencies.Management = management
+		topupStore, topupStoreErr := ledgerbindings.NewSQLTopupStore(host.Database(), host.Driver())
+		if topupStoreErr != nil {
+			_ = identity.Close(context.Background())
+			_ = host.Close()
+			return nil, topupStoreErr
+		}
+		topupHandler, topupHandlerErr := httpusage.NewTopupHandler(identity.Authenticator(), topupStore)
+		if topupHandlerErr != nil {
+			_ = identity.Close(context.Background())
+			_ = host.Close()
+			return nil, topupHandlerErr
+		}
+		routerDependencies.Topup = topupHandler
 		browserGateway, browserErr := identity.BrowserGateway(identitybrowser.Config{
 			AllowGlobalApplication: true,
 			ApplicationKey:         identitysdk.ApplicationKey(domain.UsageAudience),
