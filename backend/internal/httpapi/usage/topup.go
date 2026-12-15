@@ -14,12 +14,16 @@ import (
 	ledgerbindings "github.com/domainry/praxis-llm-usage/internal/runtimebindings/usageledger"
 )
 
-const ManagementTopupBasePath = "/api/usage-management/v1/topup-requests"
+const (
+	ManagementTopupBasePath     = "/api/usage-management/v1/topup-requests"
+	ManagementZeroUsageBasePath = "/api/usage-management/v1/zero-usage-accounts"
+)
 
 type TopupStore interface {
 	Create(ctx context.Context, input ledgerbindings.CreateTopupInput) (ledgerbindings.TopupRequestRecord, error)
 	List(ctx context.Context, tenantID, requesterFilter, statusFilter string, page, pageSize int) (ledgerbindings.TopupPage, error)
 	Review(ctx context.Context, input ledgerbindings.ReviewTopupInput) (ledgerbindings.TopupRequestRecord, error)
+	QueryZeroUsageAccounts(ctx context.Context, tenantID string, period string, members []domain.QuotaMemberContext) ([]domain.AccountQuotaSummary, error)
 }
 
 type CreditAdjuster interface {
@@ -49,6 +53,11 @@ func (h *topupHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeTopupJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
+	if r.URL.Path == ManagementZeroUsageBasePath && r.Method == http.MethodGet {
+		h.handleZeroUsage(w, r, principal)
+		return
+	}
+
 	path := strings.TrimPrefix(r.URL.Path, ManagementTopupBasePath)
 	path = strings.Trim(path, "/")
 
@@ -208,6 +217,45 @@ func (h *topupHandler) handleReview(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 	writeTopupJSON(w, http.StatusOK, rec)
+}
+
+func (h *topupHandler) handleZeroUsage(w http.ResponseWriter, r *http.Request, principal identitysdk.Principal) {
+	if !principalHasAny(principal, domain.CapabilityOwnRead, domain.CapabilityTenantRead, domain.CapabilityPolicyManage) {
+		writeTopupJSON(w, http.StatusForbidden, map[string]string{"error": "permission_denied"})
+		return
+	}
+	var orgIDs []string
+	if strings.TrimSpace(principal.OrgID) != "" {
+		orgIDs = append(orgIDs, strings.TrimSpace(principal.OrgID))
+	}
+	for _, id := range principal.OrgScopeIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			orgIDs = append(orgIDs, trimmed)
+		}
+	}
+	var roles []string
+	if strings.TrimSpace(principal.RoleKey) != "" {
+		roles = append(roles, strings.TrimSpace(principal.RoleKey))
+	}
+	for _, role := range principal.Roles {
+		if key := strings.TrimSpace(role.Key); key != "" {
+			roles = append(roles, key)
+		}
+	}
+	members := []domain.QuotaMemberContext{{
+		TenantID:    principal.TenantID,
+		UserID:      principal.UserID,
+		DisplayName: principal.User.Name,
+		OrgIDs:      orgIDs,
+		Roles:       roles,
+	}}
+	period := strings.TrimSpace(r.URL.Query().Get("period"))
+	rows, err := h.store.QueryZeroUsageAccounts(r.Context(), principal.TenantID, period, members)
+	if err != nil {
+		writeTopupJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeTopupJSON(w, http.StatusOK, map[string]any{"items": rows, "total": len(rows)})
 }
 
 func principalHasAny(principal identitysdk.Principal, caps ...string) bool {

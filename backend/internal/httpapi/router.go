@@ -53,6 +53,7 @@ func NewRouter(dependencies RouterDependencies) (http.Handler, error) {
 		if dependencies.Topup != nil {
 			router.Handle(usage.ManagementTopupBasePath, dependencies.Topup)
 			router.Handle(usage.ManagementTopupBasePath+"/", dependencies.Topup)
+			router.Handle(usage.ManagementZeroUsageBasePath, dependencies.Topup)
 		}
 		router.Handle(browseridentity.BasePath+"/", dependencies.BrowserIdentity)
 	}

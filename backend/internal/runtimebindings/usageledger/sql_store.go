@@ -382,6 +382,8 @@ func (transaction *sqlTransaction) ActivePolicies(ctx context.Context, tenantID,
 			query.Equal("status", "active"),
 			query.Or(
 				query.Equal("scope_type", string(domain.ScopeTenant)),
+				query.Equal("scope_type", string(domain.ScopeOrganization)),
+				query.Equal("scope_type", string(domain.ScopeRole)),
 				query.And(query.Equal("scope_type", string(domain.ScopeUser)), query.Equal("subject_id", userID)),
 			),
 		)).
@@ -403,7 +405,7 @@ func (transaction *sqlTransaction) ActivePolicies(ctx context.Context, tenantID,
 			return nil, err
 		}
 		policy.ScopeType = domain.ScopeType(scopeType)
-		if policy.Validate() != nil || policy.TenantID != tenantID || !policy.Applies(userID) {
+		if policy.Validate() != nil || policy.TenantID != tenantID {
 			return nil, domain.ErrConflict
 		}
 		policies = append(policies, policy)

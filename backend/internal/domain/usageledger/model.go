@@ -246,6 +246,34 @@ func (policy Policy) Applies(userID string) bool {
 	return policy.isActive() && policy.matchesSubject(userID)
 }
 
+func (policy Policy) AppliesToSubject(userID string, orgIDs, roleIDs []string) bool {
+	if !policy.isActive() {
+		return false
+	}
+	switch policy.ScopeType {
+	case ScopeTenant:
+		return true
+	case ScopeUser:
+		return policy.SubjectID == userID
+	case ScopeOrganization:
+		for _, id := range orgIDs {
+			if id == policy.SubjectID {
+				return true
+			}
+		}
+		return false
+	case ScopeRole:
+		for _, id := range roleIDs {
+			if id == policy.SubjectID {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func (policy Policy) PeriodRange(now time.Time) (time.Time, time.Time, error) {
 	now = now.UTC()
 	switch policy.Period {
@@ -275,7 +303,11 @@ type Account struct {
 }
 
 func NewAccount(policy Policy, userID string, now time.Time) (Account, error) {
-	if policy.Validate() != nil || !policy.Applies(userID) {
+	return NewAccountForSubject(policy, userID, nil, nil, now)
+}
+
+func NewAccountForSubject(policy Policy, userID string, orgIDs, roleIDs []string, now time.Time) (Account, error) {
+	if policy.Validate() != nil || !policy.AppliesToSubject(userID, orgIDs, roleIDs) {
 		return Account{}, ErrInvalid
 	}
 	start, end, err := policy.PeriodRange(now)
@@ -622,6 +654,8 @@ func (pricing PricingSnapshot) Price(tokens TokenUsage) (Charge, error) {
 type AdmissionRequest struct {
 	RequestID          string
 	UserID             string
+	OrgIDs             []string
+	RoleIDs            []string
 	RuntimeID          string
 	RouteKey           string
 	RouteRevision      string

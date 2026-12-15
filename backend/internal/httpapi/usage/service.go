@@ -91,6 +91,8 @@ func (value pricingRequest) domain() domain.PricingSnapshot {
 type admissionRequest struct {
 	RequestID          string         `json:"request_id"`
 	UserID             string         `json:"user_id"`
+	OrgIDs             []string       `json:"org_ids,omitempty"`
+	RoleIDs            []string       `json:"role_ids,omitempty"`
 	RuntimeID          string         `json:"runtime_id"`
 	RouteKey           string         `json:"route_key"`
 	RouteRevision      string         `json:"route_revision"`
@@ -105,7 +107,7 @@ type admissionRequest struct {
 
 func (value admissionRequest) domain() domain.AdmissionRequest {
 	return domain.AdmissionRequest{
-		RequestID: value.RequestID, UserID: value.UserID, RuntimeID: value.RuntimeID,
+		RequestID: value.RequestID, UserID: value.UserID, OrgIDs: value.OrgIDs, RoleIDs: value.RoleIDs, RuntimeID: value.RuntimeID,
 		RouteKey: value.RouteKey, RouteRevision: value.RouteRevision,
 		ConnectionKey: value.ConnectionKey, ConnectionRevision: value.ConnectionRevision,
 		Protocol: value.Protocol, Provider: value.Provider, ProviderModel: value.ProviderModel,

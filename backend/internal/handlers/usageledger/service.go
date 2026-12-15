@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"sort"
 	"time"
 
@@ -116,7 +117,7 @@ func Admit(
 				return domain.ErrConflict
 			}
 			if existing.ApplicationID != principal.ApplicationID || existing.AuthorizationRevision != principal.AuthorizationRevision ||
-				existing.Request != request {
+				!reflect.DeepEqual(existing.Request, request) {
 				return domain.ErrIdempotencyConflict
 			}
 			snapshot, replayed = existing.Snapshot, true
@@ -133,10 +134,16 @@ func Admit(
 		accounts := make([]domain.Account, 0, len(policies))
 		bindings := make([]domain.AdmissionAccountBinding, 0, len(policies))
 		for _, policy := range policies {
-			if policy.Validate() != nil || policy.TenantID != principal.TenantID || !policy.Applies(request.UserID) {
+			if policy.Validate() != nil || policy.TenantID != principal.TenantID {
 				return domain.ErrConflict
 			}
-			desired, accountErr := domain.NewAccount(policy, request.UserID, now)
+			if !policy.AppliesToSubject(request.UserID, request.OrgIDs, request.RoleIDs) {
+				if policy.ScopeType == domain.ScopeOrganization || policy.ScopeType == domain.ScopeRole {
+					continue
+				}
+				return domain.ErrConflict
+			}
+			desired, accountErr := domain.NewAccountForSubject(policy, request.UserID, request.OrgIDs, request.RoleIDs, now)
 			if accountErr != nil {
 				return accountErr
 			}

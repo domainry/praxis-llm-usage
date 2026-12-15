@@ -130,3 +130,64 @@ func TestSQLTopupStoreRealLedgerCreditPostingQ03(t *testing.T) {
 		t.Fatalf("expected ErrConflict on duplicate approval, got %v", err)
 	}
 }
+
+func TestSQLiteHierarchicalOrgQuotaQ01AndZeroUsageQ02(t *testing.T) {
+	ledgerStore, service := openUsageStore(t)
+	topupStore, err := NewSQLTopupStore(ledgerStore.database, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Create tenant cap = 500 AND shared org cap = 150
+	if _, _, err := service.CreatePolicy(ctx, managementPrincipal(domain.CapabilityPolicyManage), policyCommand("policy-tenant", domain.ScopeTenant, "", 500)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.CreatePolicy(ctx, managementPrincipal(domain.CapabilityPolicyManage), policyCommand("policy-org-eng", domain.ScopeOrganization, "org-eng", 150)); err != nil {
+		t.Fatal(err)
+	}
+
+	gw := gatewayPrincipal(domain.CapabilityAdmit, domain.CapabilitySettle)
+
+	// Q01: emp-1 in org-eng consumes 100 units (binds BOTH tenant and org-eng accounts)
+	req1 := admission("req-org-1", 100)
+	req1.UserID = "emp-1"
+	req1.OrgIDs = []string{"org-eng"}
+	snap1, _, err := service.Admit(ctx, gw, req1)
+	if err != nil || !snap1.Allowed || len(snap1.AccountBindings) != 2 {
+		t.Fatalf("Q01 expected emp-1 allowed with 2 bindings (tenant+org), got snap=%+v err=%v", snap1, err)
+	}
+	if _, _, err := service.Settle(ctx, gw, unavailableUsage(req1, now)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Q01: emp-2 in SAME org-eng consumes 60 units (org total becomes 160 > 150)
+	req2 := admission("req-org-2", 60)
+	req2.UserID = "emp-2"
+	req2.OrgIDs = []string{"org-eng"}
+	snap2, _, err := service.Admit(ctx, gw, req2)
+	if err != nil || !snap2.Allowed || len(snap2.AccountBindings) != 2 {
+		t.Fatalf("Q01 expected emp-2 allowed before exceeding org cap, got snap=%+v err=%v", snap2, err)
+	}
+	if _, _, err := service.Settle(ctx, gw, unavailableUsage(req2, now)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Q01: emp-2 next call MUST be denied because shared org-eng cap (150) is exceeded, even though tenant (500) still has 340 left!
+	req3 := admission("req-org-3", 10)
+	req3.UserID = "emp-2"
+	req3.OrgIDs = []string{"org-eng"}
+	snap3, _, err := service.Admit(ctx, gw, req3)
+	if err != nil || snap3.Allowed || snap3.Reason != "credit_limit_exceeded" {
+		t.Fatalf("Q01 expected shared org cap denial, got snap=%+v err=%v", snap3, err)
+	}
+
+	// Q02: brand-new zero-usage user emp-zero appears in zero-usage report with matched rule and full balance
+	rows, err := topupStore.QueryZeroUsageAccounts(ctx, "tenant-a", "monthly", []domain.QuotaMemberContext{{
+		TenantID: "tenant-a", UserID: "emp-zero", OrgIDs: []string{"org-eng"},
+	}})
+	if err != nil || len(rows) != 1 || rows[0].UserID != "emp-zero" || rows[0].MatchedPolicyID != "policy-org-eng" || rows[0].RemainingCredits != 150 {
+		t.Fatalf("Q02 expected emp-zero matched policy-org-eng with 150 remaining, got %+v err=%v", rows, err)
+	}
+}

@@ -363,6 +363,62 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 	return rec, nil
 }
 
+func (s *SQLTopupStore) QueryZeroUsageAccounts(ctx context.Context, tenantID string, period string, members []domain.QuotaMemberContext) ([]domain.AccountQuotaSummary, error) {
+	if strings.TrimSpace(period) == "" {
+		period = "monthly"
+	}
+	qPolicies := fmt.Sprintf(
+		`SELECT policy_id, tenant_id, scope_type, subject_id, period, base_credit_units, status, revision
+		 FROM usage_policies WHERE tenant_id = %s AND status = 'active'`,
+		s.ph(1),
+	)
+	pRows, err := s.db.QueryContext(ctx, qPolicies, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var policies []domain.Policy
+	for pRows.Next() {
+		var p domain.Policy
+		var st string
+		if err := pRows.Scan(&p.PolicyID, &p.TenantID, &st, &p.SubjectID, &p.Period, &p.BaseCreditUnits, &p.Status, &p.Revision); err != nil {
+			pRows.Close()
+			return nil, err
+		}
+		p.ScopeType = domain.ScopeType(st)
+		policies = append(policies, p)
+	}
+	pRows.Close()
+
+	// Load actual consumed/adjusted units from usage_accounts for current tenant
+	qAcc := fmt.Sprintf(
+		`SELECT subject_id, scope_type, COALESCE(SUM(consumed_credit_units), 0), COALESCE(SUM(adjusted_credit_units), 0)
+		 FROM usage_accounts WHERE tenant_id = %s GROUP BY subject_id, scope_type`,
+		s.ph(1),
+	)
+	aRows, err := s.db.QueryContext(ctx, qAcc, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	usageTotals := make(map[string]domain.AccountUsageTotals)
+	for aRows.Next() {
+		var subj, st string
+		var consumed, adjusted int64
+		if err := aRows.Scan(&subj, &st, &consumed, &adjusted); err != nil {
+			aRows.Close()
+			return nil, err
+		}
+		if st == string(domain.ScopeUser) {
+			usageTotals[subj] = domain.AccountUsageTotals{
+				UsedCredits:     consumed,
+				AdjustedCredits: adjusted,
+			}
+		}
+	}
+	aRows.Close()
+
+	return domain.BuildAccountQuotaReport(members, policies, period, usageTotals), nil
+}
+
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
