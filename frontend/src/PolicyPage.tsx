@@ -331,8 +331,25 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 		finally { setSubmitting(false); }
 	}
 
+	const quotaPresets: Array<{ label: string; policyId: string; scopeType: PolicyScopeType; period: "daily" | "monthly"; baseCreditUnits: number }> = [
+		{ label: "企业默认月额度 (500万)", policyId: "quota-tenant-monthly", scopeType: "tenant", period: "monthly", baseCreditUnits: 5_000_000 },
+		{ label: "研发成员月额度 (50万)", policyId: "quota-dev-monthly", scopeType: "role", period: "monthly", baseCreditUnits: 500_000 },
+		{ label: "高级工程师月额度 (200万)", policyId: "quota-senior-monthly", scopeType: "role", period: "monthly", baseCreditUnits: 2_000_000 },
+		{ label: "每日防刷限额 (10万/天)", policyId: "quota-daily-cap", scopeType: "tenant", period: "daily", baseCreditUnits: 100_000 },
+	];
+
 		return <Dialog open={open} onOpenChange={(value) => { if (!submitting) onOpenChange(value); }}><ModalContent title={t.text(policy ? "editPolicy" : "createPolicy")} description={t.text(policy ? "policyEditDescription" : "policyCreateDescription")} closeLabel={t.text("close")} restoreFocusRef={restoreFocusRef}>
 		<form className="pu-form" noValidate onSubmit={submit}>
+			{!policy ? (
+				<div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "6px" }}>
+					<span style={{ fontSize: "12px", color: "#64748b" }}>快速模板：</span>
+					{quotaPresets.map((preset) => (
+						<Button key={preset.policyId} type="button" variant="ghost" onClick={() => setValues((cur) => ({ ...cur, policyId: preset.policyId, scopeType: preset.scopeType, period: preset.period, baseCreditUnits: preset.baseCreditUnits }))}>
+							{preset.label}
+						</Button>
+					))}
+				</div>
+			) : null}
 			<FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
 			<label>{t.text("policyId")}<Input name="policyId" disabled={Boolean(policy)} autoFocus={!policy} value={values.policyId} onChange={(event) => setValues({ ...values, policyId: event.target.value })} />{errors.policyId ? <small className="pu-field-error">{errors.policyId}</small> : null}</label>
 			<div className="pu-form-grid"><label>{t.text("scope")}<Select disabled={Boolean(policy)} value={values.scopeType} onChange={(event) => setValues({ ...values, scopeType: event.target.value as PolicyScopeType, subjectId: "" })} options={[{ value: "tenant", label: t.text("scopeTenant") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} /></label>
