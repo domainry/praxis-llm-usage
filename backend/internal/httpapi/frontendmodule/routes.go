@@ -123,7 +123,7 @@ func validateDescriptor(value descriptor, asset []byte) error {
 			"en-US": "Organization usage", "zh-CN": "组织用量", "ja-JP": "組織の使用量",
 		}) ||
 		!exactNavigation(value.Navigation[2], "usage-policies", "/usage/policies", policyCapability, map[string]string{
-			"en-US": "Usage policies", "zh-CN": "用量策略", "ja-JP": "使用量ポリシー",
+			"en-US": "Usage policies", "zh-CN": "用量与额度策略", "ja-JP": "使用量ポリシー",
 		}) ||
 		len(value.APIBindings) != 1 || value.APIBindings[0].Audience != "praxis-llm-usage" ||
 		!exactStrings(value.APIBindings[0].PathPrefixes, []string{"/api/usage-management/v1/"}) ||

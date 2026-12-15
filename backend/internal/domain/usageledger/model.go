@@ -97,12 +97,14 @@ func (principal ManagementPrincipal) IsAuthorized(capability string) bool {
 type ScopeType string
 
 const (
-	ScopeTenant ScopeType = "tenant"
-	ScopeUser   ScopeType = "user"
+	ScopeTenant       ScopeType = "tenant"
+	ScopeOrganization ScopeType = "organization"
+	ScopeRole         ScopeType = "role"
+	ScopeUser         ScopeType = "user"
 )
 
 func (scope ScopeType) IsValid() bool {
-	return scope == ScopeTenant || scope == ScopeUser
+	return scope == ScopeTenant || scope == ScopeOrganization || scope == ScopeRole || scope == ScopeUser
 }
 
 type Policy struct {
