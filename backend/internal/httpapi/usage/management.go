@@ -40,23 +40,25 @@ type ManagementSecurityAuditor interface {
 }
 
 type ManagementDependencies struct {
-	Authenticator  identitysdk.PrincipalAuthenticator
-	Authorization  identitysdk.Authorization
-	Application    ManagementApplication
-	Clock          Clock
-	RateLimiter    ManagementRateLimiter
-	Auditor        ManagementSecurityAuditor
-	AllowedOrigins []string
-	Development    bool
+	WebhookConfigured func(string) bool
+	Authenticator     identitysdk.PrincipalAuthenticator
+	Authorization     identitysdk.Authorization
+	Application       ManagementApplication
+	Clock             Clock
+	RateLimiter       ManagementRateLimiter
+	Auditor           ManagementSecurityAuditor
+	AllowedOrigins    []string
+	Development       bool
 }
 
 type managementHandler struct {
-	application   ManagementApplication
-	authorization identitysdk.Authorization
-	clock         Clock
-	rateLimiter   ManagementRateLimiter
-	auditor       ManagementSecurityAuditor
-	transport     http.Handler
+	webhookConfigured func(string) bool
+	application       ManagementApplication
+	authorization     identitysdk.Authorization
+	clock             Clock
+	rateLimiter       ManagementRateLimiter
+	auditor           ManagementSecurityAuditor
+	transport         http.Handler
 }
 
 func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
@@ -74,7 +76,7 @@ func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
 	}
 	handler := &managementHandler{
 		application: dependencies.Application, authorization: dependencies.Authorization,
-		clock: dependencies.Clock, rateLimiter: dependencies.RateLimiter, auditor: dependencies.Auditor,
+		webhookConfigured: dependencies.WebhookConfigured, clock: dependencies.Clock, rateLimiter: dependencies.RateLimiter, auditor: dependencies.Auditor,
 	}
 	identity, err := identitymiddleware.New(
 		dependencies.Authenticator,

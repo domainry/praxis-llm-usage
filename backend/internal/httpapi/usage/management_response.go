@@ -7,12 +7,19 @@ import (
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
 )
 
+type reportPoint struct {
+	Key    string `json:"key"`
+	Tokens int64  `json:"tokens"`
+	USD    int64  `json:"usd_micros"`
+	CNY    int64  `json:"cny_micros"`
+}
 type overviewResponse struct {
-	Scope   domain.DataScopeKind   `json:"scope"`
-	FromMS  int64                  `json:"from_ms"`
-	ToMS    int64                  `json:"to_ms"`
-	Balance balanceResponse        `json:"balance"`
-	Usage   usageAggregateResponse `json:"usage"`
+	Analysis map[string][]reportPoint `json:"analysis,omitempty"`
+	Scope    domain.DataScopeKind     `json:"scope"`
+	FromMS   int64                    `json:"from_ms"`
+	ToMS     int64                    `json:"to_ms"`
+	Balance  balanceResponse          `json:"balance"`
+	Usage    usageAggregateResponse   `json:"usage"`
 }
 
 type balanceResponse struct {
@@ -43,10 +50,21 @@ func newOverviewResponse(scope domain.DataScopeKind, value domain.UsageOverview)
 		CacheWriteTokens:   value.Aggregate.CacheWriteTokens,
 		ChargedCreditUnits: value.Aggregate.ChargedCreditUnits,
 	}
-	if scope == domain.DataScopeTenant {
+	if scope == domain.DataScopeTenant && value.Analysis == nil {
 		usage.ProviderCostMicros = &value.Aggregate.ProviderCostMicros
 	}
-	return overviewResponse{
+	var report map[string][]reportPoint
+	if a := value.Analysis; scope == domain.DataScopeTenant && a != nil {
+		report = make(map[string][]reportPoint)
+		for key, items := range map[string][]domain.ReportPoint{"days": a.Days, "models": a.Models, "members": a.Members, "departments": a.Departments, "providers": a.Providers} {
+			points := make([]reportPoint, len(items))
+			for i, item := range items {
+				points[i] = reportPoint(item)
+			}
+			report[key] = points
+		}
+	}
+	return overviewResponse{Analysis: report,
 		Scope:  scope,
 		FromMS: value.Range.From.UnixMilli(),
 		ToMS:   value.Range.To.UnixMilli(),
@@ -71,6 +89,8 @@ type invocationListResponse struct {
 type invocationResponse struct {
 	InvocationID       string         `json:"invocation_id"`
 	RequestID          string         `json:"request_id"`
+	OrganizationID     *string        `json:"organization_id,omitempty"`
+	Currency           string         `json:"currency,omitempty"`
 	UserID             string         `json:"user_id,omitempty"`
 	RouteKey           string         `json:"route_key"`
 	Protocol           string         `json:"protocol"`
@@ -114,6 +134,8 @@ func newInvocationListResponse(scope domain.DataScopeKind, value domain.TimeRang
 		}
 		if scope == domain.DataScopeTenant {
 			projection.UserID = item.UserID
+			projection.OrganizationID = &item.OrganizationID
+			projection.Currency = item.Currency
 			projection.ProviderCostMicros = &item.ProviderCostMicros
 		}
 		response.Items = append(response.Items, projection)
@@ -175,6 +197,7 @@ type policyResponse struct {
 	ScopeType       domain.ScopeType `json:"scope_type"`
 	SubjectID       string           `json:"subject_id,omitempty"`
 	Period          string           `json:"period"`
+	AlertThresholds string           `json:"alert_thresholds,omitempty"`
 	BaseCreditUnits int64            `json:"base_credit_units"`
 	Status          string           `json:"status"`
 	Revision        int64            `json:"revision"`
@@ -188,7 +211,7 @@ func newPolicyListResponse(result domain.PolicyList) (policyListResponse, error)
 		}
 		response.Items = append(response.Items, policyResponse{
 			PolicyID: policy.PolicyID, ScopeType: policy.ScopeType, SubjectID: policy.SubjectID,
-			Period: policy.Period, BaseCreditUnits: policy.BaseCreditUnits,
+			Period: policy.Period, BaseCreditUnits: policy.BaseCreditUnits, AlertThresholds: policy.AlertThresholds,
 			Status: policy.Status, Revision: policy.Revision,
 		})
 	}

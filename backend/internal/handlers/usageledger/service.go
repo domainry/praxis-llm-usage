@@ -130,19 +130,15 @@ func Admit(
 		if loadErr != nil {
 			return loadErr
 		}
-		policies = domain.SortedPolicies(policies)
+		for _, policy := range policies {
+			if policy.Validate() != nil || policy.TenantID != principal.TenantID || policy.ScopeType == domain.ScopeUser && policy.SubjectID != request.UserID {
+				return domain.ErrConflict
+			}
+		}
+		policies = domain.AdmissionPolicies(policies, domain.QuotaMemberContext{TenantID: principal.TenantID, UserID: request.UserID, OrgIDs: request.OrgIDs, Roles: request.RoleIDs})
 		accounts := make([]domain.Account, 0, len(policies))
 		bindings := make([]domain.AdmissionAccountBinding, 0, len(policies))
 		for _, policy := range policies {
-			if policy.Validate() != nil || policy.TenantID != principal.TenantID {
-				return domain.ErrConflict
-			}
-			if !policy.AppliesToSubject(request.UserID, request.OrgIDs, request.RoleIDs) {
-				if policy.ScopeType == domain.ScopeOrganization || policy.ScopeType == domain.ScopeRole {
-					continue
-				}
-				return domain.ErrConflict
-			}
 			desired, accountErr := domain.NewAccountForSubject(policy, request.UserID, request.OrgIDs, request.RoleIDs, now)
 			if accountErr != nil {
 				return accountErr
@@ -270,7 +266,8 @@ func Settle(
 			}
 		}
 		invocation := domain.Invocation{
-			InvocationID: "inv_" + domain.Fingerprint(principal.TenantID, evidence.RequestID)[:32], EvidenceDigest: evidenceDigest,
+			OrganizationID: admission.Request.PrimaryOrganization(),
+			InvocationID:   "inv_" + domain.Fingerprint(principal.TenantID, evidence.RequestID)[:32], EvidenceDigest: evidenceDigest,
 			TenantID: principal.TenantID, UserID: admission.Request.UserID, RuntimeID: admission.Request.RuntimeID,
 			RequestID: evidence.RequestID, RouteKey: bound.RouteKey, RouteRevision: bound.RouteRevision,
 			ConnectionKey: bound.ConnectionKey, ConnectionRevision: bound.ConnectionRevision,

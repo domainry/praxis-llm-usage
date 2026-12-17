@@ -113,6 +113,7 @@ type Policy struct {
 	ScopeType       ScopeType
 	SubjectID       string
 	Period          string
+	AlertThresholds string
 	BaseCreditUnits int64
 	Status          string
 	Revision        int64
@@ -133,6 +134,7 @@ type PolicyChange struct {
 	ScopeType             ScopeType
 	SubjectID             string
 	Period                string
+	AlertThresholds       string
 	BaseCreditUnits       int64
 	Status                string
 	PreviousRevision      int64
@@ -176,7 +178,7 @@ func (change PolicyChange) Validate() error {
 func (change PolicyChange) Policy() Policy {
 	return Policy{
 		PolicyID: change.PolicyID, TenantID: change.TenantID, ScopeType: change.ScopeType,
-		SubjectID: change.SubjectID, Period: change.Period, BaseCreditUnits: change.BaseCreditUnits,
+		SubjectID: change.SubjectID, Period: change.Period, BaseCreditUnits: change.BaseCreditUnits, AlertThresholds: change.AlertThresholds,
 		Status: change.Status, Revision: change.PolicyRevision,
 	}
 }
@@ -189,7 +191,7 @@ func (change PolicyChange) ExpectedDigest() string {
 	return Fingerprint(
 		change.ChangeID, change.CommandDigest, change.Operation, change.TenantID, change.PolicyID,
 		string(change.ScopeType), change.SubjectID, change.Period, strconv.FormatInt(change.BaseCreditUnits, 10),
-		change.Status, strconv.FormatInt(change.PreviousRevision, 10), strconv.FormatInt(change.PolicyRevision, 10),
+		change.AlertThresholds, change.Status, strconv.FormatInt(change.PreviousRevision, 10), strconv.FormatInt(change.PolicyRevision, 10),
 		change.ActorID, change.AuthorizationRevision, change.OccurredAt.UTC().Format(time.RFC3339Nano),
 	)
 }
@@ -199,7 +201,7 @@ func (policy Policy) hasValidIdentity() bool {
 }
 
 func (policy Policy) hasValidCreditLimit() bool {
-	return policy.BaseCreditUnits >= 1 && policy.Revision >= 1
+	return ValidThresholds(policy.AlertThresholds) && policy.BaseCreditUnits >= 1 && policy.Revision >= 1
 }
 
 func (policy Policy) hasSupportedStatus() bool {
@@ -687,7 +689,19 @@ func (request AdmissionRequest) hasSupportedProtocol() bool {
 	return ValidProtocol(request.Protocol)
 }
 
+// Gateway places the direct organization before its inherited scope.
+func (request AdmissionRequest) PrimaryOrganization() string {
+	if len(request.OrgIDs) == 0 {
+		return ""
+	}
+	return request.OrgIDs[0]
+}
 func (request AdmissionRequest) Validate() error {
+	for _, org := range request.OrgIDs {
+		if !ValidIdentity(org) || len(org) > 200 {
+			return ErrInvalid
+		}
+	}
 	for _, value := range []string{request.RequestID, request.UserID, request.RuntimeID, request.RouteKey, request.RouteRevision, request.ConnectionKey, request.ConnectionRevision, request.Provider, request.ProviderModel} {
 		if !ValidIdentity(value) {
 			return ErrInvalid
@@ -911,6 +925,7 @@ func (evidence InvocationEvidence) Bind(record AdmissionRecord) (InvocationEvide
 }
 
 type Invocation struct {
+	OrganizationID                  string
 	InvocationID                    string
 	EvidenceDigest                  string
 	TenantID                        string
@@ -1160,4 +1175,44 @@ func safeOptional(value string, maximum int) bool {
 		}
 	}
 	return true
+}
+
+// Thresholds are stored in canonical order so policy replay compares the same values.
+func ValidThresholds(value string) bool {
+	if value == "" {
+		return true
+	}
+	parts := strings.Split(value, ",")
+	if len(parts) > 8 {
+		return false
+	}
+	prior := 0
+	for _, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n <= prior || n > 100 || strconv.Itoa(n) != part {
+			return false
+		}
+		prior = n
+	}
+	return true
+}
+
+func (account Account) ReachedThresholds(value string) ([]int64, error) {
+	limit, err := account.AvailableCreditUnits()
+	if err != nil || !ValidThresholds(value) {
+		return nil, ErrInvalid
+	}
+	if value == "" || limit == 0 {
+		return nil, nil
+	}
+	var reached []int64
+	for _, part := range strings.Split(value, ",") {
+		pct, _ := strconv.ParseInt(part, 10, 64)
+		// ceil(limit*pct/100) without overflowing an int64.
+		if account.ConsumedCreditUnits < limit/100*pct+(limit%100*pct+99)/100 {
+			break
+		}
+		reached = append(reached, pct)
+	}
+	return reached, nil
 }

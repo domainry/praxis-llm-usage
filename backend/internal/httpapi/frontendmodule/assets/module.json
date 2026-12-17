@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-llm-usage",
   "owner_service": "praxis-llm-usage",
-  "version": "0.2.11",
+  "version": "0.2.15",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.2.11/praxis-llm-usage-module.v0.2.11.js",
-  "content_digest_sha256": "d079e2cc004cbe9dd71589c4c3e41a96c5c0fe1390dae67964fc02c58d9dbeb3",
-  "integrity": "sha256-0HnizABMvp3XFYnEw+QalsXA/hOQ2uZ5ZPwCxY2dvrM=",
+  "frontend_entry": "/praxis/modules/praxis-llm-usage/0.2.15/praxis-llm-usage-module.v0.2.15.js",
+  "content_digest_sha256": "a2a30709e4f3fad092c24ccd533ad06093c8233270605a3a46b1c3139ee9ce72",
+  "integrity": "sha256-oqMHCeTz+tCSwkzNUzrQYJPIIzJwYFo6RrHDE57pznI=",
   "routes": [
     {
       "path": "/usage/me",

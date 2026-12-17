@@ -24,10 +24,11 @@ import (
 )
 
 type Runtime struct {
-	Handler  http.Handler
-	host     *databasehost.Host
-	identity *identityclient.Client
-	ledger   *ledgerbindings.SQLStore
+	stopAlerts func()
+	Handler    http.Handler
+	host       *databasehost.Host
+	identity   *identityclient.Client
+	ledger     *ledgerbindings.SQLStore
 }
 
 func Build(ctx context.Context) (*Runtime, error) {
@@ -48,6 +49,10 @@ func buildWithOptions(
 	verifier httpusage.ServicePrincipalVerifier,
 	monitoringVerifier monitoringhttp.ServicePrincipalVerifier,
 ) (*Runtime, error) {
+	hooks, err := parseWebhooks(environment("PRAXIS_LLM_USAGE_QUOTA_WEBHOOKS", ""))
+	if err != nil {
+		return nil, err
+	}
 	host, err := databasehost.Open(ctx, options.Database)
 	if err != nil {
 		return nil, err
@@ -138,7 +143,7 @@ func buildWithOptions(
 			return nil, err
 		}
 		management, managementErr := httpusage.NewManagement(httpusage.ManagementDependencies{
-			Authenticator: identity.Authenticator(), Authorization: identity.Authorization(),
+			WebhookConfigured: hooks.configured, Authenticator: identity.Authenticator(), Authorization: identity.Authorization(),
 			Application: usageManagementApplication{ledger: ledger, capabilities: capabilities},
 			Clock:       systemClock{}, RateLimiter: ledger, Auditor: ledger,
 			AllowedOrigins: options.ManagementOrigins, Development: identityConfig.Development,
@@ -201,7 +206,9 @@ func buildWithOptions(
 		_ = host.Close()
 		return nil, err
 	}
-	return &Runtime{Handler: router, host: host, identity: identity, ledger: ledger}, nil
+	rt := &Runtime{Handler: router, host: host, identity: identity, ledger: ledger}
+	rt.startAlerts(ctx, hooks)
+	return rt, nil
 }
 
 type usageManagementApplication struct {
@@ -288,6 +295,9 @@ func (systemClock) Now() time.Time { return time.Now().UTC() }
 func (runtime *Runtime) Close() error {
 	if runtime == nil {
 		return nil
+	}
+	if runtime.stopAlerts != nil {
+		runtime.stopAlerts()
 	}
 	var identityErr error
 	if runtime.identity != nil {

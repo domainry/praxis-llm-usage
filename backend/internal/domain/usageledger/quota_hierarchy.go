@@ -20,20 +20,22 @@ type QuotaMemberContext struct {
 
 // EffectiveQuotaResolution explains Q01 personal quota precedence and shared budget ceilings.
 type EffectiveQuotaResolution struct {
-	UserID                 string    `json:"user_id"`
-	Period                 string    `json:"period"`
-	MatchedScope           ScopeType `json:"matched_scope"`
-	MatchedPolicyID        string    `json:"matched_policy_id"`
-	MatchedSubjectID       string    `json:"matched_subject_id"`
-	BaseCreditUnits        int64     `json:"base_credit_units"`
-	ConflictResolution     string    `json:"conflict_resolution,omitempty"`
-	OrgSharedBudgetUnits   int64     `json:"org_shared_budget_units,omitempty"`
-	TenantSharedBudgetUnits int64    `json:"tenant_shared_budget_units,omitempty"`
-	NextPeriodEffective    string    `json:"next_period_effective,omitempty"`
+	UserID                  string    `json:"user_id"`
+	Period                  string    `json:"period"`
+	MatchedScope            ScopeType `json:"matched_scope"`
+	MatchedPolicyID         string    `json:"matched_policy_id"`
+	MatchedSubjectID        string    `json:"matched_subject_id"`
+	BaseCreditUnits         int64     `json:"base_credit_units"`
+	ConflictResolution      string    `json:"conflict_resolution,omitempty"`
+	OrgSharedBudgetUnits    int64     `json:"org_shared_budget_units,omitempty"`
+	TenantSharedBudgetUnits int64     `json:"tenant_shared_budget_units,omitempty"`
+	NextPeriodEffective     string    `json:"next_period_effective,omitempty"`
 }
 
 // ResolveEffectiveQuota implements Q01 precedence:
-//   user -> role (highest credit wins on sibling tie) -> organization (direct, then ancestor; highest credit on tie) -> tenant default.
+//
+//	user -> role (highest credit wins on sibling tie) -> organization (direct, then ancestor; highest credit on tie) -> tenant default.
+//
 // Simultaneously resolves tenant & organization shared budget ceilings.
 func ResolveEffectiveQuota(policies []Policy, member QuotaMemberContext, period string) EffectiveQuotaResolution {
 	res := EffectiveQuotaResolution{
@@ -59,7 +61,7 @@ func ResolveEffectiveQuota(policies []Policy, member QuotaMemberContext, period 
 			}
 		case ScopeRole:
 			if slices.Contains(member.Roles, p.SubjectID) {
-				if roleMatch == nil || p.BaseCreditUnits > roleMatch.BaseCreditUnits {
+				if roleMatch == nil || p.BaseCreditUnits > roleMatch.BaseCreditUnits || (p.BaseCreditUnits == roleMatch.BaseCreditUnits && p.PolicyID < roleMatch.PolicyID) {
 					roleMatch = p
 				}
 				roleTies++
@@ -138,15 +140,15 @@ type AccountUsageTotals struct {
 }
 
 type AccountQuotaSummary struct {
-	UserID            string    `json:"user_id"`
-	DisplayName       string    `json:"display_name,omitempty"`
-	MatchedScope      ScopeType `json:"matched_scope"`
-	MatchedPolicyID   string    `json:"matched_policy_id"`
-	EffectiveCredits  int64     `json:"effective_credits"`
-	AdjustedCredits   int64     `json:"adjusted_credits"`
-	UsedCredits       int64     `json:"used_credits"`
-	RemainingCredits  int64     `json:"remaining_credits"`
-	InvocationCount   int64     `json:"invocation_count"`
+	UserID           string    `json:"user_id"`
+	DisplayName      string    `json:"display_name,omitempty"`
+	MatchedScope     ScopeType `json:"matched_scope"`
+	MatchedPolicyID  string    `json:"matched_policy_id"`
+	EffectiveCredits int64     `json:"effective_credits"`
+	AdjustedCredits  int64     `json:"adjusted_credits"`
+	UsedCredits      int64     `json:"used_credits"`
+	RemainingCredits int64     `json:"remaining_credits"`
+	InvocationCount  int64     `json:"invocation_count"`
 }
 
 func BuildAccountQuotaReport(members []QuotaMemberContext, policies []Policy, period string, usage map[string]AccountUsageTotals) []AccountQuotaSummary {
@@ -184,26 +186,26 @@ var (
 )
 
 type QuotaTopupRequest struct {
-	ID               string `json:"id"`
-	TenantID         string `json:"tenant_id"`
-	UserID           string `json:"user_id"`
-	Period           string `json:"period"`
-	RequestedCredits int64  `json:"requested_credits"`
-	Reason           string `json:"reason"`
-	Status           string `json:"status"` // pending | approved | rejected
-	ReviewedBy       string `json:"reviewed_by,omitempty"`
-	ReviewNote       string `json:"review_note,omitempty"`
-	LedgerReceiptID  string `json:"ledger_receipt_id,omitempty"`
+	ID               string    `json:"id"`
+	TenantID         string    `json:"tenant_id"`
+	UserID           string    `json:"user_id"`
+	Period           string    `json:"period"`
+	RequestedCredits int64     `json:"requested_credits"`
+	Reason           string    `json:"reason"`
+	Status           string    `json:"status"` // pending | approved | rejected
+	ReviewedBy       string    `json:"reviewed_by,omitempty"`
+	ReviewNote       string    `json:"review_note,omitempty"`
+	LedgerReceiptID  string    `json:"ledger_receipt_id,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	ReviewedAt       time.Time `json:"reviewed_at,omitempty"`
-	Revision         int64  `json:"revision"`
+	Revision         int64     `json:"revision"`
 }
 
 // QuotaTopupCoordinator coordinates Q03 request/approval/idempotent ledger credit safely under concurrency.
 type QuotaTopupCoordinator struct {
 	mu       sync.Mutex
 	requests map[string]*QuotaTopupRequest
-	credits  map[string]int64 // userID -> total credited via approved top-ups
+	credits  map[string]int64  // userID -> total credited via approved top-ups
 	receipts map[string]string // requestID -> ledgerReceiptID
 }
 
@@ -279,4 +281,23 @@ func (c *QuotaTopupCoordinator) CreditedBalance(userID string) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.credits[userID]
+}
+
+// AdmissionPolicies applies one personal/role allocation per period and all
+// matching shared ceilings. Daily and monthly budgets constrain independently.
+func AdmissionPolicies(policies []Policy, member QuotaMemberContext) []Policy {
+	chosen := map[string]string{}
+	for _, period := range []string{"daily", "monthly"} {
+		chosen[period] = ResolveEffectiveQuota(policies, member, period).MatchedPolicyID
+	}
+	var result []Policy
+	for _, p := range SortedPolicies(policies) {
+		if p.TenantID != member.TenantID || !p.AppliesToSubject(member.UserID, member.OrgIDs, member.Roles) {
+			continue
+		}
+		if p.ScopeType == ScopeTenant || p.ScopeType == ScopeOrganization || p.PolicyID == chosen[p.Period] {
+			result = append(result, p)
+		}
+	}
+	return result
 }

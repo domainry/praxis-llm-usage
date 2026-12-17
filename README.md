@@ -127,3 +127,11 @@ frontend                                         Usage 自有 React 模块、三
 `scripts/test-databases.sh` 会用本次运行唯一命名的 Docker 网络和容器、Loopback 随机端口及仅供集成测试的临时凭据，运行 PostgreSQL 16.16、MySQL 8.4.13 和 TiDB 8.5.8 的同一 `TestExternalDatabaseUsageLedgerContract`。合同覆盖迁移重放、Tenant-local Request ID、跨 Tenant Settlement 拒绝、当前请求越线结算后下一次 Admit 拒绝、并发精确 Settlement 重放只扣减一次、Credit Adjustment 精确重放、Policy 成功变更审计、Management 限流，以及 Own/Tenant 的余额、Invocation、Ledger 与 Policy Keyset Pagination。
 
 TiDB 使用 Praxis-local Profile 按其真实事务能力启动写事务，不请求或跳过不受支持的 `SERIALIZABLE`。Settlement 先锁定 Tenant-scoped Admission 作为请求串行化锚点，并对数据库序列化/唯一冲突执行有界整事务重试；业务 Evidence 冲突仍稳定拒绝。索引的 `IF NOT EXISTS` 能力由数据库 Profile 决定，不在业务 Schema 中写死 MySQL 不支持的语法。
+
+### 额度预警
+
+部署管理员通过环境变量 `PRAXIS_LLM_USAGE_QUOTA_WEBHOOKS` 设置按租户隔离的 HTTPS 接收地址，格式为 `{"tenant-a":"https://hooks.example.org/quota"}`。Compose 从同名环境变量读取，Helm 从可选 Secret `praxis-usage-quota-webhooks` 的 `tenants.json` 键读取。配置按密钥管理，变更后重启服务。未配置的组织不能开启预警。
+
+在额度策略中填写 `80,100` 可开启两档通知，留空关闭。阈值更改在下一次结算时生效。按当前周期账户的基础额度加调整额计算，达到或超过阈值即在结算事务中记录事件。已入队通知会继续投递。每个账户每周期每档一次，周期更换后使用新的账户 ID。
+
+接收方按 POST JSON 中的 `event_id`（同 `Idempotency-Key`）去重，返回 2xx 确认。投递超时为 8 秒，不跟随重定向。失败后按 1、2、4 分钟依次退避，最长间隔 64 分钟。若接收成功但确认丢失，可能收到同一事件的重试。日志只记录失败事件 ID。

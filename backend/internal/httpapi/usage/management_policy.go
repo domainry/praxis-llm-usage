@@ -114,6 +114,7 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 	case "usage.policy.create":
 		return []protocol.ManagementFieldPolicy{
 			field("/policy_id", protocol.ManagementContentOpaqueID, true, 191),
+			field("/alert_thresholds", protocol.ManagementContentPlainText, false, 32),
 			enumeration("/scope_type", string(domain.ScopeTenant), string(domain.ScopeOrganization), string(domain.ScopeRole), string(domain.ScopeUser)),
 			field("/subject_id", protocol.ManagementContentOpaqueID, false, 191),
 			enumeration("/period", "daily", "monthly"),
@@ -121,6 +122,7 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 	case "usage.policy.update":
 		return []protocol.ManagementFieldPolicy{
 			field("/policy_id", protocol.ManagementContentOpaqueID, true, 191),
+			field("/alert_thresholds", protocol.ManagementContentPlainText, false, 32),
 			enumeration("/status", "active", "disabled"),
 		}
 	case "usage.credit.adjust":

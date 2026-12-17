@@ -364,6 +364,10 @@ func TestSQLiteUsageQueriesEnforcePrincipalScopeAndKeysetPagination(t *testing.T
 	settledAt := time.Now().UTC()
 	for index, userID := range []string{"user-a", "user-b"} {
 		request := admission("request-query-"+userID, int64(10+index))
+		request.OrgIDs = []string{"dept-" + userID, "parent"}
+		if index == 1 {
+			request.Pricing.Currency = "CNY"
+		}
 		request.UserID = userID
 		if _, _, err := service.Admit(t.Context(), gateway, request); err != nil {
 			t.Fatal(err)
@@ -416,6 +420,17 @@ func TestSQLiteUsageQueriesEnforcePrincipalScopeAndKeysetPagination(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	report := tenantOverview.Analysis
+	if report == nil || len(report.Departments) != 2 || report.Departments[0].Key != "dept-user-b" || report.Members[0].Tokens != 11 || len(report.Models) != 1 || report.Models[0].Tokens != 21 || ownOverview.Analysis != nil {
+		t.Fatalf("unexpected analysis %#v", report)
+	}
+	var total int64
+	for _, day := range report.Days {
+		total += day.Tokens
+	}
+	if total != 21 {
+		t.Fatalf("daily total %d", total)
+	}
 	if tenantOverview.Balance.AccountCount != 2 || tenantOverview.Aggregate.InvocationCount != 2 ||
 		tenantOverview.Aggregate.ChargedCreditUnits != 21 || tenantOverview.Balance.ConsumedCreditUnits != 21 {
 		t.Fatalf("tenant overview=%#v", tenantOverview)
@@ -429,6 +444,11 @@ func TestSQLiteUsageQueriesEnforcePrincipalScopeAndKeysetPagination(t *testing.T
 	})
 	if err != nil || len(second.Items) != 1 || second.Items[0].InvocationID == first.Items[0].InvocationID || second.Items[0].UserID == "user-c" {
 		t.Fatalf("second page=%#v error=%v", second, err)
+	}
+	for _, item := range append(first.Items, second.Items...) {
+		if item.OrganizationID != "dept-"+item.UserID || item.Currency != map[string]string{"user-a": "USD", "user-b": "CNY"}[item.UserID] {
+			t.Fatalf("billing fact mismatch %#v", item)
+		}
 	}
 	tenantLedger, err := handlers.ReadTenantLedger(t.Context(), store, tenantPrincipal, rangeValue, handlers.Page{Limit: 50})
 	if err != nil || len(tenantLedger.Items) != 2 {

@@ -1,3 +1,4 @@
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
@@ -14,7 +15,6 @@ import React, {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-import { createPortal } from "react-dom";
 
 const EMPTY_SELECT_VALUE = "__praxis_empty__";
 
@@ -188,6 +188,7 @@ export function Select({
 }
 
 export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  if (props.type === "range") return <input {...props} className="praxis-range" />;
   return <input className={`pu-input ${className}`.trim()} {...props} />;
 }
 
@@ -332,7 +333,6 @@ export function DrawerContent({ title, description, closeLabel, children }: { ti
   );
 }
 
-let activeUsageInspectors = 0;
 const INSPECTOR_WIDTH_KEY = "praxis.console.inspectorWidth";
 
 function readStoredInspectorWidth(): number | undefined {
@@ -364,8 +364,6 @@ export function InspectorPane({ open, title, description, collapseLabel, onClose
 
   useEffect(() => {
     if (!open) return;
-    activeUsageInspectors += 1;
-    document.documentElement.dataset.praxisInspectorOpen = "true";
     const stored = readStoredInspectorWidth();
     if (stored) document.documentElement.style.setProperty("--praxis-inspector-width", `${stored}px`);
     function onKeyDown(event: KeyboardEvent) {
@@ -376,8 +374,6 @@ export function InspectorPane({ open, title, description, collapseLabel, onClose
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      activeUsageInspectors = Math.max(0, activeUsageInspectors - 1);
-      if (activeUsageInspectors === 0) delete document.documentElement.dataset.praxisInspectorOpen;
     };
   }, [open, onClose]);
 
@@ -408,8 +404,8 @@ export function InspectorPane({ open, title, description, collapseLabel, onClose
 
   if (!open || typeof document === "undefined") return null;
 
-  return createPortal(
-    <aside ref={paneRef} className="praxis-inspector-pane pu-inspector" role="complementary" aria-label={title}>
+  return (
+    <aside ref={paneRef} className="pu-inspector" role="complementary" aria-label={title}>
       <div
         className="praxis-inspector-resizer"
         role="separator"
@@ -419,9 +415,9 @@ export function InspectorPane({ open, title, description, collapseLabel, onClose
         onDoubleClick={resetWidth}
       />
       <div className="pu-drawer-heading">
-        <div>
+        <div className="praxis-title">
           <h2 className="pu-drawer-title">{title}</h2>
-          {description ? <p className="pu-drawer-description">{description}</p> : null}
+          {description && <praxis-tip label={title} text={description} />}
         </div>
         <button type="button" className="pu-collapse-btn" onClick={onClose} aria-label={collapseLabel}>
           <PanelRightClose aria-hidden="true" size={16} />
@@ -429,8 +425,7 @@ export function InspectorPane({ open, title, description, collapseLabel, onClose
         </button>
       </div>
       <div className="pu-drawer-body">{children}</div>
-    </aside>,
-    document.body,
+    </aside>
   );
 }
 
@@ -444,46 +439,21 @@ export interface RowActionItem {
 
 export function RowActions({ actions, moreLabel, maxInline = 3 }: { actions: RowActionItem[]; moreLabel: string; maxInline?: number }) {
   const [open, setOpen] = useState(false);
-  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const inline = actions.slice(0, maxInline);
   const overflow = actions.slice(maxInline);
 
   useEffect(() => {
     if (!open) return;
-    function onPointerDown(event: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    function onScroll(event: Event) {
+      if (event.target instanceof Element && event.target.closest(".pu-row-actions-menu")) return;
+      setOpen(false);
     }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    function onScroll() { setOpen(false); }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onScroll, true);
-    };
+    return () => window.removeEventListener("scroll", onScroll, true);
   }, [open]);
-
-  function toggleMenu(event: React.MouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
-    if (open) { setOpen(false); return; }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect && (rect.width > 0 || rect.height > 0)) {
-      setMenuStyle({ position: "fixed", top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
-    } else {
-      setMenuStyle(undefined);
-    }
-    setOpen(true);
-  }
 
   return (
     <div
-      ref={rootRef}
       className="pu-row-actions"
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
@@ -500,35 +470,29 @@ export function RowActions({ actions, moreLabel, maxInline = 3 }: { actions: Row
         </button>
       ))}
       {overflow.length > 0 && (
-        <div className="pu-row-actions-more">
-          <button
-            ref={triggerRef}
-            type="button"
-            className="pu-row-action-btn pu-row-action-btn--icon"
-            aria-label={moreLabel}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={toggleMenu}
-          >
-            <MoreHorizontal aria-hidden="true" size={15} />
-          </button>
-          {open && (
-            <div className="pu-row-actions-menu" role="menu" style={menuStyle}>
+        <DropdownMenu.Root modal={false} open={open} onOpenChange={setOpen}>
+          <DropdownMenu.Trigger asChild>
+            <button type="button" className="pu-row-action-btn pu-row-action-btn--icon" aria-label={moreLabel}>
+              <MoreHorizontal aria-hidden="true" size={15} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="pu-row-actions-menu" align="end" sideOffset={4} collisionPadding={8}>
               {overflow.map((action) => (
-                <button
-                  key={action.key}
-                  type="button"
-                  role="menuitem"
-                  disabled={action.disabled}
-                  className={`pu-row-actions-item${action.variant === "danger" ? " pu-row-actions-item--danger" : ""}`}
-                  onClick={(event) => { event.stopPropagation(); setOpen(false); action.onClick(event); }}
-                >
-                  {action.label}
-                </button>
+                <DropdownMenu.Item key={action.key} disabled={action.disabled} asChild>
+                  <button
+                    type="button"
+                    disabled={action.disabled}
+                    className={`pu-row-actions-item${action.variant === "danger" ? " pu-row-actions-item--danger" : ""}`}
+                    onClick={(event) => action.onClick(event)}
+                  >
+                    {action.label}
+                  </button>
+                </DropdownMenu.Item>
               ))}
-            </div>
-          )}
-        </div>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       )}
     </div>
   );

@@ -46,12 +46,20 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 			name    string
 			builder *schema.TableBuilder
 		}{
+			{name: alertTable, builder: schema.NewTable(renderer, alertTable).IfNotExists().Columns(
+				schema.Column("event_id", schema.TextKey(64)).NotNull().ASCIIKey(),
+				schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("payload_json", schema.JSONText()).NotNull(),
+				schema.Column("next_ms", schema.BigInt()).NotNull(),
+				schema.Column("attempts", schema.BigInt()).NotNull(),
+			).PrimaryKey("event_id")},
 			{name: policyTable, builder: schema.NewTable(renderer, policyTable).IfNotExists().Columns(
 				schema.Column("policy_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("scope_type", schema.TextKey(32)).NotNull().ASCIIKey(),
 				schema.Column("subject_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("period", schema.TextKey(32)).NotNull().ASCIIKey(),
+				schema.Column("alert_thresholds", schema.TextKey(32)).NotNull().ASCIIKey(),
 				schema.Column("base_credit_units", schema.BigInt()).NotNull(),
 				schema.Column("status", schema.TextKey(32)).NotNull().ASCIIKey(),
 				schema.Column("revision", schema.BigInt()).NotNull(),
@@ -70,6 +78,7 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 				schema.Column("scope_type", schema.TextKey(32)).NotNull().ASCIIKey(),
 				schema.Column("subject_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("period", schema.TextKey(32)).NotNull().ASCIIKey(),
+				schema.Column("alert_thresholds", schema.TextKey(32)).NotNull().ASCIIKey(),
 				schema.Column("base_credit_units", schema.BigInt()).NotNull(),
 				schema.Column("status", schema.TextKey(32)).NotNull().ASCIIKey(),
 				schema.Column("previous_revision", schema.BigInt()).NotNull(),
@@ -112,6 +121,9 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 				schema.Column("created_at_ms", schema.BigInt()).NotNull(),
 			).PrimaryKey("tenant_id", "request_id")},
 			{name: invocationTable, builder: schema.NewTable(renderer, invocationTable).IfNotExists().Columns(
+				schema.Column("organization_id", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("billing_day", schema.TextKey(10)).NotNull().ASCIIKey(),
+				schema.Column("currency", schema.TextKey(3)).NotNull().ASCIIKey(),
 				schema.Column("invocation_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("request_id", schema.TextKey(256)).NotNull().ASCIIKey(),
@@ -236,6 +248,7 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 			name    string
 			builder *schema.IndexBuilder
 		}{
+			{name: "idx_usage_alert_due", builder: schema.NewIndex(renderer, "idx_usage_alert_due", alertTable).Columns("next_ms", "event_id")},
 			{name: "idx_usage_policy_scope", builder: schema.NewIndex(renderer, "idx_usage_policy_scope", policyTable).Columns("tenant_id", "status", "scope_type", "subject_id")},
 			{name: "idx_usage_policy_change_actor", builder: schema.NewIndex(renderer, "idx_usage_policy_change_actor", policyChangeTable).Columns("tenant_id", "actor_id", "occurred_at_ms")},
 			{name: "idx_usage_account_tenant", builder: schema.NewIndex(renderer, "idx_usage_account_tenant", accountTable).Columns("tenant_id", "period_end_ms")},

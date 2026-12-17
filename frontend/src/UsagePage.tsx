@@ -1,3 +1,6 @@
+import { BudgetTabs,budgetTitle } from "./BudgetTabs";
+import { UsageExport, csvLine, saveCSV } from "./UsageExport";
+import {UsageCharts,costTotal} from "./UsageCharts";
 import {
   flexRender,
   getCoreRowModel,
@@ -24,7 +27,7 @@ import { Badge, Button, Checkbox, InspectorPane, Popover, PopoverContent, Popove
 import { usageCapabilities, type PraxisUsageHost, type UsageScope } from "./contracts";
 import { translator, type Translator } from "./i18n";
 
-type Surface = "invocations" | "ledger" | "quotas";
+type Surface = "overview" | "invocations" | "ledger" | "quotas" | "requests";
 type LoadState<T> = { loading: boolean; value?: T; error?: ApiFailure };
 type CursorNavigation = { pageIndex: number; cursors: Array<string | undefined> };
 
@@ -35,10 +38,11 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
   const t = useMemo(() => translator(host.locale), [host.locale]);
   const [days, setDays] = useState(30);
   const [range, setRange] = useState<UsageRange>(() => rangeForDays(30));
-  const [surface, setSurface] = useState<Surface>("invocations");
+  const [surface, selectSurface] = useState<Surface>(scope==="own" ? "invocations" : host.initialTab==="invocations" || host.initialTab==="ledger" || host.initialTab==="quotas" ? host.initialTab : "overview");
   const [overview, setOverview] = useState<LoadState<UsageOverview>>({ loading: true });
   const [invocations, setInvocations] = useState<LoadState<CursorPage<UsageInvocation>>>({ loading: true });
   const [ledger, setLedger] = useState<LoadState<CursorPage<UsageLedgerEntry>>>({ loading: false });
+  const [monthlyBudget,setMonthlyBudget]=useState<ZeroUsageAccountRow>();
   const [zeroUsage, setZeroUsage] = useState<{ loading: boolean; items: ZeroUsageAccountRow[]; error?: string }>({ loading: false, items: [] });
   const [invocationNavigation, setInvocationNavigation] = useState<CursorNavigation>(initialNavigation);
   const [ledgerNavigation, setLedgerNavigation] = useState<CursorNavigation>(initialNavigation);
@@ -53,6 +57,31 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
   const [selectedLedger, setSelectedLedger] = useState<UsageLedgerEntry>();
 
   const authorized = host.hasCapability(usageCapabilities[scope]);
+
+  useEffect(()=>{
+    if(!authorized || scope!=="tenant" || surface!=="overview")return;
+    const ctrl=new AbortController();
+    void listZeroUsageAccounts(host,"monthly",ctrl.signal,"tenant").then(rows=>{
+      if(!ctrl.signal.aborted)setMonthlyBudget(rows.find(row=>row.matchedScope==="tenant"));
+    }).catch(()=>{if(!ctrl.signal.aborted)setMonthlyBudget(undefined)});
+    return ()=>ctrl.abort();
+  },[authorized,scope,host,surface,overviewAttempt]);
+
+  function setSurface(next: Surface) {
+    setSelectedInvocation(undefined);
+    setSelectedLedger(undefined);
+    selectSurface(next);
+  }
+
+  const actions = React.useRef<HTMLDivElement>(null);
+  const history = React.useRef<HTMLDivElement>(null);
+  const quotaActionsRef = scope === "own" ? host.quotaActionsRef : undefined;
+  const viewingRequests = surface === "requests";
+  useEffect(() => {
+    if (!authorized || !quotaActionsRef || !actions.current) return;
+    quotaActionsRef({ actions: actions.current, history: history.current, openHistory: () => setSurface("requests") });
+    return () => quotaActionsRef(null);
+  }, [authorized, quotaActionsRef, viewingRequests]);
 
   useEffect(() => {
     if (!authorized) return;
@@ -99,7 +128,7 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
     if (!authorized || surface !== "quotas") return;
     const controller = new AbortController();
     setZeroUsage((cur) => ({ ...cur, loading: true, error: undefined }));
-    void listZeroUsageAccounts(host, "monthly", controller.signal).then(
+    void listZeroUsageAccounts(host, "monthly", controller.signal,scope).then(
       (items) => setZeroUsage({ loading: false, items }),
       (error: unknown) => {
         if (!controller.signal.aborted) setZeroUsage((cur) => ({ ...cur, loading: false, error: error instanceof Error ? error.message : String(error) }));
@@ -130,192 +159,126 @@ export function UsagePage({ host, scope }: { host: PraxisUsageHost; scope: Usage
     else setLedgerAttempt((value) => value + 1);
   }
 
-  function exportCSV() {
-    let headers: string[] = [];
-    let rows: Array<Array<string | number>> = [];
-    let filename = `praxis-usage-${surface}-${days}d.csv`;
-    if (surface === "invocations") {
-      headers = ["Invocation ID", "Time", "Route", "Model", "Outcome", "Input Tokens", "Output Tokens", "Total Credits"];
-      rows = (invocations.value?.items ?? []).map((item) => [
-        item.invocationId,
-        new Date(item.occurredAtMs).toISOString(),
-        item.routeKey,
-        item.providerModel,
-        item.outcome,
-        item.tokens.input,
-        item.tokens.output,
-        item.chargedCreditUnits,
-      ]);
-    } else if (surface === "ledger") {
-      headers = ["Entry ID", "Time", "Type", "Reference", "Delta Credits"];
-      rows = (ledger.value?.items ?? []).map((item) => [
-        item.entryId,
-        new Date(item.createdAtMs).toISOString(),
-        item.entryType,
-        item.referenceId,
-        item.creditDeltaUnits,
-      ]);
-    } else {
-      headers = ["User ID", "Display Name", "Policy", "Scope", "Effective Credits", "Used Credits", "Remaining Credits"];
-      rows = zeroUsage.items.map((row) => [
-        row.userId,
-        row.displayName || row.userId,
-        row.matchedPolicyId || "",
-        row.matchedScope || "",
-        row.effectiveCredits,
-        row.usedCredits,
-        row.remainingCredits,
-      ]);
-    }
-    const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-    const csv = "\uFEFF" + [headers.map(escape).join(","), ...rows.map((r) => r.map(escape).join(","))].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  function exportQuotaSnapshot() {
+    const headers = ["user_id","display_name","policy","scope","effective_credits","used_credits","remaining_credits"];
+    const rows = zeroUsage.items.map(row => csvLine([row.userId, row.displayName || row.userId,
+      row.matchedPolicyId || "", row.matchedScope || "", row.effectiveCredits, row.usedCredits, row.remainingCredits]));
+    saveCSV(new Blob(["\uFEFF", csvLine(headers), ...rows], {type:"text/csv;charset=utf-8"}), "praxis-quota-current-month.csv");
   }
-
-  const modelBreakdown = useMemo(() => {
-    const items = invocations.value?.items ?? [];
-    const totals = new Map<string, { tokens: number; count: number }>();
-    for (const item of items) {
-      const key = item.providerModel || item.routeKey || "unknown";
-      const prev = totals.get(key) ?? { tokens: 0, count: 0 };
-      prev.tokens += item.tokens.input + item.tokens.output;
-      prev.count += 1;
-      totals.set(key, prev);
-    }
-    return [...totals.entries()].sort((a, b) => b[1].tokens - a[1].tokens).slice(0, 5);
-  }, [invocations.value]);
 
   return (
     <main className="pu-page">
-      <header className="pu-page-header">
+      <header className="pu-page-header pu-usage-header">
         <div className="praxis-title">
-          <h1>{t.text(scope === "own" ? "ownTitle" : "tenantTitle")}</h1>
-          <praxis-tip label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")} text={t.text(scope === "own" ? "ownDescription" : "tenantDescription")} />
+          <h1>{scope === "own" ? t.text("ownTitle") : budgetTitle(host)}</h1>
+          <praxis-tip label={scope === "own" ? t.text("ownTitle") : budgetTitle(host)} text={t.text(scope === "own" ? "ownDescription" : "tenantDescription")} />
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          <label className="pu-range-control">
-            <span>{t.text("rangeLabel")}</span>
-            <Select
-              aria-label={t.text("rangeLabel")}
-              value={days}
-              onChange={(event) => changeRange(Number(event.target.value))}
-              options={[
-                { value: 7, label: t.text("range7") },
-                { value: 30, label: t.text("range30") },
-                { value: 90, label: t.text("range90") },
-              ]}
-            />
-            <small className="pu-authority-range">{t.dateTime(range.fromMs)} – {t.dateTime(range.toMs)}</small>
-          </label>
-          <Button type="button" onClick={exportCSV}>导出 CSV</Button>
+        <div className="pu-usage-actions">
+          {surface!=="quotas" && <Select
+            aria-label={t.text("rangeLabel")}
+            value={days}
+            onChange={(event) => changeRange(Number(event.target.value))}
+            options={[
+              { value: 7, label: t.text("range7") },
+              { value: 30, label: t.text("range30") },
+              { value: 90, label: t.text("range90") },
+            ]}
+          />}
+          {surface === "overview" || surface === "requests" ? null : surface === "quotas"
+            ? <Button type="button" disabled={zeroUsage.loading || !!zeroUsage.error} onClick={exportQuotaSnapshot}>导出本月额度快照 CSV</Button>
+            : <UsageExport key={scope + surface + range.fromMs} host={host} scope={scope} range={range} surface={surface} />}
+          {quotaActionsRef && <div className="pu-quota-slot" ref={actions} />}
         </div>
       </header>
 
-      <OverviewStrip state={overview} scope={scope} t={t} onRetry={() => setOverviewAttempt((value) => value + 1)} />
+      {scope==="tenant" ? <BudgetTabs host={host} current={surface==="requests"?"overview":surface} select={next=>{
+        if(next==="policies"||next==="topups") host.openModelPage?.("/usage/policies",next)
+        else {
+          setSurface(next)
+          host.openModelPage?.("/usage/tenant",next)
+        }
+      }}/> : <>
+      <OverviewStrip monthlyBudget={monthlyBudget} state={overview} scope={scope} t={t} onRetry={() => setOverviewAttempt((value) => value + 1)} />
 
-      {modelBreakdown.length > 0 ? (
-        <section style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: "12px", padding: "14px 16px", marginBottom: "16px" }} aria-label="模型消耗分布">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-            <strong style={{ fontSize: "13.5px", color: "#0f172a" }}>当前页模型消耗 Top {modelBreakdown.length}</strong>
-            <small style={{ color: "#64748b", fontSize: "12px" }}>按输入 + 输出 Token 汇总</small>
-          </div>
-          <div style={{ display: "grid", gap: "8px" }}>
-            {modelBreakdown.map(([model, stats]) => {
-              const maxTokens = Math.max(1, modelBreakdown[0]?.[1].tokens ?? 1);
-              const pct = Math.max(4, Math.round((stats.tokens / maxTokens) * 100));
-              return (
-                <div key={model} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 180px) 1fr auto", alignItems: "center", gap: "10px", fontSize: "12.5px" }}>
-                  <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={model}>{model}</span>
-                  <div style={{ height: "8px", borderRadius: "999px", background: "#f1f5f9", overflow: "hidden" }}>
-                    <div style={{ width: `${pct}%`, height: "100%", borderRadius: "999px", background: "linear-gradient(90deg, #3b82f6, #2563eb)" }} />
+      <div data-praxis-tabs role="tablist" aria-label={scope === "own" ? t.text("ownTitle") : budgetTitle(host)}>
+        <Button variant="ghost" role="tab" id="usage-invocations" aria-controls="usage-panel" tabIndex={surface === "invocations" ? 0 : -1} aria-selected={surface === "invocations"} onClick={() => setSurface("invocations")}>{t.text("invocationsTab")}</Button>
+        <Button variant="ghost" role="tab" id="usage-ledger" aria-controls="usage-panel" tabIndex={surface === "ledger" ? 0 : -1} aria-selected={surface === "ledger"} onClick={() => setSurface("ledger")}>{t.text("ledgerTab")}</Button>
+        <Button variant="ghost" role="tab" id="usage-quotas" aria-controls="usage-panel" tabIndex={surface === "quotas" ? 0 : -1} aria-selected={surface === "quotas"} onClick={() => setSurface("quotas")}>账户额度明细</Button>
+        {quotaActionsRef && <Button variant="ghost" role="tab" id="usage-requests" aria-controls="usage-panel" tabIndex={viewingRequests ? 0 : -1} aria-selected={viewingRequests} onClick={() => setSurface("requests")}>申请记录</Button>}
+      </div>
+      </>}
+      {surface==="overview" ? <section role="tabpanel" aria-labelledby="usage-overview">
+      <OverviewStrip monthlyBudget={monthlyBudget} state={overview} scope={scope} t={t} onRetry={() => setOverviewAttempt((value) => value + 1)} />
+
+      {scope==="tenant"&&overview.value?.analysis&&!overview.loading&&!overview.error&&<UsageCharts key={range.fromMs} host={host} data={overview.value.analysis}/>}
+      </section> : <div className="pu-results">
+        <section className="pu-workspace" id="usage-panel" role="tabpanel" aria-labelledby={`usage-${surface}`}>
+          {viewingRequests ? <div ref={history} /> : surface === "invocations" ? (
+            <InvocationSurface
+              state={invocations}
+              navigation={invocationNavigation}
+              setNavigation={setInvocationNavigation}
+              pageSize={invocationPageSize}
+              onPageSizeChange={(nextSize) => { setInvocationPageSize(nextSize); setInvocationNavigation(initialNavigation()); }}
+              scope={scope}
+              t={t}
+              onSelect={(item) => setSelectedInvocation((c) => (c?.invocationId === item.invocationId ? undefined : item))}
+              onRetry={retryActive}
+            />
+          ) : surface === "ledger" ? (
+            <LedgerSurface
+              state={ledger}
+              navigation={ledgerNavigation}
+              setNavigation={setLedgerNavigation}
+              pageSize={ledgerPageSize}
+              onPageSizeChange={(nextSize) => { setLedgerPageSize(nextSize); setLedgerNavigation(initialNavigation()); }}
+              t={t}
+              onSelect={(item) => setSelectedLedger((c) => (c?.entryId === item.entryId ? undefined : item))}
+              onRetry={retryActive}
+            />
+          ) : (
+            <>
+              <div className="pu-table-boundary" aria-busy={zeroUsage.loading}>
+                <table className="pu-table">
+                  <thead><tr><th>账号</th><th>命中规则</th><th>生效范围</th><th>有效总额</th><th>已用</th><th>可用余额</th></tr></thead>
+                  <tbody>
+                    {zeroUsage.error ? <tr><td colSpan={6}><div className="pu-state pu-state--error">{zeroUsage.error}</div></td></tr> : null}
+                    {!zeroUsage.loading && !zeroUsage.error && zeroUsage.items.length === 0 ? <tr><td colSpan={6}><div className="pu-state pu-state--empty">暂无额度账号数据</div></td></tr> : null}
+                    {zeroUsage.items.slice((Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))) - 1) * quotaPageSize, Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))) * quotaPageSize).map((row) => (
+                      <tr key={row.matchedPolicyId}>
+                        <td><strong>{row.matchedScope==="tenant"?"当前企业":row.displayName || row.userId}</strong></td>
+                        <td><code>{row.matchedPolicyId || "未命中策略"}</code></td>
+                        <td>{({tenant:"企业共享",organization:"部门共享",role:"角色共享",user:"个人"} as Record<string,string>)[row.matchedScope] || row.matchedScope}</td>
+                        <td>{t.number(row.effectiveCredits)}</td>
+                        <td>{t.number(row.usedCredits)}</td>
+                        <td><strong>{t.number(row.remainingCredits)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {zeroUsage.items.length > 0 ? (
+                <footer className="pu-pagination">
+                  <span>共 {zeroUsage.items.length} 条 · 第 {Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize)))} / {Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))} 页</span>
+                  <div className="pu-pagination__controls">
+                    <label><span>{t.text("rowsPerPage")}</span><Select aria-label={t.text("rowsPerPage")} value={quotaPageSize} onChange={(e) => { setQuotaPageSize(Number(e.target.value)); setQuotaPage(1); }} options={[{ value: 10, label: "10" }, { value: 20, label: "20" }, { value: 50, label: "50" }, { value: 100, label: "100" }]} /></label>
+                    <Button disabled={quotaPage <= 1 || zeroUsage.loading} onClick={() => setQuotaPage((p) => Math.max(1, p - 1))}>{t.text("previous")}</Button>
+                    <Button disabled={quotaPage >= Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize)) || zeroUsage.loading} onClick={() => setQuotaPage((p) => p + 1)}>{t.text("next")}</Button>
                   </div>
-                  <span style={{ color: "#475569", whiteSpace: "nowrap" }}>{t.number(stats.tokens)} tokens · {stats.count} 次</span>
-                </div>
-              );
-            })}
-          </div>
+                </footer>
+              ) : null}
+            </>
+          )}
         </section>
-      ) : null}
 
-      <div data-praxis-tabs role="tablist" aria-label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")}>
-            <Button variant="ghost" role="tab" id="usage-invocations" aria-controls="usage-panel" tabIndex={surface === "invocations" ? 0 : -1} aria-selected={surface === "invocations"} onClick={() => setSurface("invocations")}>{t.text("invocationsTab")}</Button>
-            <Button variant="ghost" role="tab" id="usage-ledger" aria-controls="usage-panel" tabIndex={surface === "ledger" ? 0 : -1} aria-selected={surface === "ledger"} onClick={() => setSurface("ledger")}>{t.text("ledgerTab")}</Button>
-            <Button variant="ghost" role="tab" id="usage-quotas" aria-controls="usage-panel" tabIndex={surface === "quotas" ? 0 : -1} aria-selected={surface === "quotas"} onClick={() => setSurface("quotas")}>账户额度明细</Button>
-          </div>
-      <section className="pu-workspace" id="usage-panel" role="tabpanel" aria-labelledby={`usage-${surface}`}>
-        {surface === "invocations" ? (
-          <InvocationSurface
-            state={invocations}
-            navigation={invocationNavigation}
-            setNavigation={setInvocationNavigation}
-            pageSize={invocationPageSize}
-            onPageSizeChange={(nextSize) => { setInvocationPageSize(nextSize); setInvocationNavigation(initialNavigation()); }}
-            scope={scope}
-            t={t}
-            onSelect={(item) => setSelectedInvocation((c) => (c?.invocationId === item.invocationId ? undefined : item))}
-            onRetry={retryActive}
-          />
-        ) : surface === "ledger" ? (
-          <LedgerSurface
-            state={ledger}
-            navigation={ledgerNavigation}
-            setNavigation={setLedgerNavigation}
-            pageSize={ledgerPageSize}
-            onPageSizeChange={(nextSize) => { setLedgerPageSize(nextSize); setLedgerNavigation(initialNavigation()); }}
-            t={t}
-            onSelect={(item) => setSelectedLedger((c) => (c?.entryId === item.entryId ? undefined : item))}
-            onRetry={retryActive}
-          />
-        ) : (
-          <>
-            <div className="pu-table-boundary" aria-busy={zeroUsage.loading}>
-              <table className="pu-table">
-                <thead><tr><th>账号</th><th>命中规则</th><th>生效范围</th><th>有效总额</th><th>已用</th><th>可用余额</th></tr></thead>
-                <tbody>
-                  {zeroUsage.error ? <tr><td colSpan={6}><div className="pu-state pu-state--error">{zeroUsage.error}</div></td></tr> : null}
-                  {!zeroUsage.loading && !zeroUsage.error && zeroUsage.items.length === 0 ? <tr><td colSpan={6}><div className="pu-state pu-state--empty">暂无额度账号数据</div></td></tr> : null}
-                  {zeroUsage.items.slice((Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))) - 1) * quotaPageSize, Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))) * quotaPageSize).map((row) => (
-                    <tr key={row.userId}>
-                      <td><strong>{row.displayName || row.userId}</strong> <small>{row.userId}</small></td>
-                      <td><code>{row.matchedPolicyId || "未命中策略"}</code></td>
-                      <td>{row.matchedScope || "-"}</td>
-                      <td>{t.number(row.effectiveCredits)}</td>
-                      <td>{t.number(row.usedCredits)}</td>
-                      <td><strong>{t.number(row.remainingCredits)}</strong></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {zeroUsage.items.length > 0 ? (
-              <footer className="pu-pagination">
-                <span>共 {zeroUsage.items.length} 条 · 第 {Math.min(quotaPage, Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize)))} / {Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize))} 页</span>
-                <div className="pu-pagination__controls">
-                  <label><span>{t.text("rowsPerPage")}</span><Select aria-label={t.text("rowsPerPage")} value={quotaPageSize} onChange={(e) => { setQuotaPageSize(Number(e.target.value)); setQuotaPage(1); }} options={[{ value: 10, label: "10" }, { value: 20, label: "20" }, { value: 50, label: "50" }, { value: 100, label: "100" }]} /></label>
-                  <Button disabled={quotaPage <= 1 || zeroUsage.loading} onClick={() => setQuotaPage((p) => Math.max(1, p - 1))}>{t.text("previous")}</Button>
-                  <Button disabled={quotaPage >= Math.max(1, Math.ceil(zeroUsage.items.length / quotaPageSize)) || zeroUsage.loading} onClick={() => setQuotaPage((p) => p + 1)}>{t.text("next")}</Button>
-                </div>
-              </footer>
-            ) : null}
-          </>
-        )}
-      </section>
-
-      <InvocationDrawer value={selectedInvocation} onOpenChange={(open) => { if (!open) setSelectedInvocation(undefined); }} t={t} scope={scope} />
-      <LedgerDrawer value={selectedLedger} onOpenChange={(open) => { if (!open) setSelectedLedger(undefined); }} t={t} />
+        <InvocationDrawer value={selectedInvocation} onOpenChange={(open) => { if (!open) setSelectedInvocation(undefined); }} t={t} scope={scope} />
+        <LedgerDrawer value={selectedLedger} onOpenChange={(open) => { if (!open) setSelectedLedger(undefined); }} t={t} />
+      </div>}
     </main>
   );
 }
 
-function OverviewStrip({ state, scope, t, onRetry }: { state: LoadState<UsageOverview>; scope: UsageScope; t: Translator; onRetry(): void }) {
+function OverviewStrip({ state, scope, t, onRetry,monthlyBudget }: { monthlyBudget?:ZeroUsageAccountRow; state: LoadState<UsageOverview>; scope: UsageScope; t: Translator; onRetry(): void }) {
   if (!state.value && state.loading) {
     return <section className="pu-summary" data-scope={scope} aria-busy="true" aria-label={t.text("loading")}>
       {Array.from({ length: scope === "tenant" ? 5 : 4 }, (_, index) => <div className="pu-summary-item" key={index}><span className="pu-skeleton pu-skeleton-label" /><span className="pu-skeleton pu-skeleton-value" /></div>)}
@@ -329,11 +292,11 @@ function OverviewStrip({ state, scope, t, onRetry }: { state: LoadState<UsageOve
   const totalTokens = value.usage.inputTokens + value.usage.outputTokens + value.usage.cacheReadTokens + value.usage.cacheWriteTokens;
   const hasAccount = value.balance.accountCount > 0;
   const facts = [
-    { label: t.text("remainingCredits"), value: hasAccount ? t.number(value.balance.remainingCreditUnits) : "—", note: hasAccount ? t.text("accountCount", { count: t.number(value.balance.accountCount) }) : t.text("noCreditAccount") },
-    { label: t.text("consumedCredits"), value: hasAccount ? t.number(value.balance.consumedCreditUnits) : "—", note: hasAccount ? t.text("creditPeriods") : undefined },
+    scope==="tenant"?{label:t.locale==="zh-CN"?"企业月预算余额":"Monthly organization balance",value:monthlyBudget?t.number(monthlyBudget.remainingCredits):"—",note:t.locale==="zh-CN"?"仅企业共享月预算":"Shared monthly budget only"}:{ label: t.text("remainingCredits"), value: hasAccount ? t.number(value.balance.remainingCreditUnits) : "—", note: hasAccount ? t.text("accountCount", { count: t.number(value.balance.accountCount) }) : t.text("noCreditAccount") },
+    { label: t.text("consumedCredits"), value: t.number(value.usage.chargedCreditUnits), note:t.text("callRange") },
     { label: t.text("invocationCount"), value: t.number(value.usage.invocationCount), note: t.text("callRange") },
     { label: t.text("totalTokens"), value: t.number(totalTokens), note: t.text("callRange") },
-    ...(scope === "tenant" ? [{ label: t.text("providerCostMicros"), value: value.usage.providerCostMicros == null ? "—" : t.number(value.usage.providerCostMicros), note: t.text("costUnit") }] : []),
+    ...(scope === "tenant" ? [{ label: value.analysis?(t.locale==="zh-CN"?"供应商成本":"Provider cost"):t.text("providerCostMicros"), value: value.analysis?costTotal(value.analysis.days):value.usage.providerCostMicros == null ? "—" : t.number(value.usage.providerCostMicros), note: value.analysis?t.text("callRange"):t.text("costUnit") }] : []),
   ];
   return <section className="pu-summary" data-scope={scope} aria-busy={state.loading}>
     {facts.map((fact) => <div className="pu-summary-item" key={fact.label}><span>{fact.label}</span><strong>{fact.value}</strong>{fact.note ? <small>{fact.note}</small> : null}</div>)}
@@ -533,7 +496,7 @@ function InvocationDrawer({ value, onOpenChange, t, scope }: { value?: UsageInvo
         [t.text("cacheReadTokens"), t.number(value.tokens.cacheRead)],
         [t.text("cacheWriteTokens"), t.number(value.tokens.cacheWrite)],
         [t.text("chargedCredits"), t.number(value.chargedCreditUnits)],
-        ...(scope === "tenant" ? [[t.text("providerCostMicros"), value.providerCostMicros == null ? "—" : t.number(value.providerCostMicros)] as [string, string]] : []),
+        ...(scope === "tenant" ? [[t.text("providerCostMicros"), value.providerCostMicros == null ? "—" : value.currency + " " + t.number(value.providerCostMicros)] as [string, string]] : []),
         [t.text("occurredAt"), t.dateTime(value.occurredAtMs)],
         [t.text("recordedAt"), t.dateTime(value.recordedAtMs)],
       ]} /> : null}

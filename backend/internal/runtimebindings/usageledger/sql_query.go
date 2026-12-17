@@ -22,7 +22,7 @@ func (store *SQLStore) UsagePolicies(ctx context.Context, tenantID string, page 
 		predicates = append(predicates, query.GreaterThan("policy_id", page.AfterID))
 	}
 	statement, arguments, err := query.NewSelectBuilder(store.renderer, policyTable).
-		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "base_credit_units", "status", "revision").
+		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "alert_thresholds", "base_credit_units", "status", "revision").
 		Where(query.And(predicates...)).
 		OrderBy(query.Ascending("policy_id")).
 		Limit(page.Limit + 1).
@@ -39,7 +39,7 @@ func (store *SQLStore) UsagePolicies(ctx context.Context, tenantID string, page 
 	for rows.Next() {
 		var policy domain.Policy
 		var scopeType string
-		if err := rows.Scan(&policy.PolicyID, &policy.TenantID, &scopeType, &policy.SubjectID, &policy.Period, &policy.BaseCreditUnits, &policy.Status, &policy.Revision); err != nil {
+		if err := rows.Scan(&policy.PolicyID, &policy.TenantID, &scopeType, &policy.SubjectID, &policy.Period, &policy.AlertThresholds, &policy.BaseCreditUnits, &policy.Status, &policy.Revision); err != nil {
 			return handlers.PolicyList{}, err
 		}
 		policy.ScopeType = domain.ScopeType(scopeType)
@@ -65,6 +65,11 @@ func (store *SQLStore) UsageOverview(ctx context.Context, scope handlers.DataSco
 	balance, err := store.balanceAggregate(ctx, scope, value)
 	if err != nil {
 		return handlers.UsageOverview{}, err
+	}
+	if scope.Kind == handlers.DataScopeTenant {
+		result, err := store.tenantReport(ctx, scope, value)
+		result.Balance = balance
+		return result, err
 	}
 	aggregate, err := store.usageAggregate(ctx, scope, value)
 	if err != nil {
@@ -181,6 +186,7 @@ func (store *SQLStore) UsageInvocations(ctx context.Context, scope handlers.Data
 		query.Project(query.QualifiedColumn("i", "cache_write_tokens")),
 		query.Project(query.QualifiedColumn("i", "charged_credit_units")),
 		query.Project(query.QualifiedColumn("i", "provider_cost_micros")),
+		query.Project(query.QualifiedColumn("i", "organization_id")), query.Project(query.QualifiedColumn("i", "currency")),
 		query.Project(query.QualifiedColumn("i", "occurred_at_ms")),
 		query.Project(query.QualifiedColumn("i", "recorded_at_ms")),
 	).Where(query.And(predicates...)).OrderBy(
@@ -204,7 +210,7 @@ func (store *SQLStore) UsageInvocations(ctx context.Context, scope handlers.Data
 			&item.Provider, &item.ProviderModel, &item.Outcome, &item.ReachedProvider,
 			&item.UsageSource, &item.UsageTrusted, &item.Tokens.Input, &item.Tokens.Output,
 			&item.Tokens.CacheRead, &item.Tokens.CacheWrite, &item.ChargedCreditUnits,
-			&item.ProviderCostMicros, &occurredAt, &recordedAt,
+			&item.ProviderCostMicros, &item.OrganizationID, &item.Currency, &occurredAt, &recordedAt,
 		); err != nil {
 			return handlers.InvocationList{}, err
 		}

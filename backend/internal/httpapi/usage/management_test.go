@@ -850,3 +850,21 @@ func (stub *managementApplicationStub) AdjustCredits(_ context.Context, principa
 	stub.adjustPrincipal, stub.adjustCommand = principal, command
 	return stub.adjustResult, stub.adjustReplayed, stub.adjustErr
 }
+
+func TestPolicyThresholdsRequireTenantWebhook(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		application := &managementApplicationStub{createResult: domain.Policy{
+			PolicyID: "policy-a", TenantID: "tenant-a", ScopeType: domain.ScopeUser, SubjectID: "user-b", Period: "monthly", BaseCreditUnits: 500, Status: "active", Revision: 1, AlertThresholds: "80,100"}}
+		deps := managementTestDependencies(&managementAuthenticatorStub{principal: managementIdentityPrincipal("tenant-a", "admin-a", domain.CapabilityPolicyManage)}, application, []string{"https://console.example.test"})
+		deps.WebhookConfigured = func(tenant string) bool { return tenant == "tenant-a" && configured }
+		h, err := NewManagement(deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, managementWriteRequest(ManagementBasePath+"/tenant/policies/create", `{"policy_id":"policy-a","scope_type":"user","subject_id":"user-b","period":"monthly","base_credit_units":500,"alert_thresholds":"80,100"}`, "policy-a"))
+		if configured && (w.Code != 201 || application.createCommand.AlertThresholds != "80,100" || !strings.Contains(w.Body.String(), "80,100")) || !configured && (w.Code != 422 || application.createCommand.PolicyID != "") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}

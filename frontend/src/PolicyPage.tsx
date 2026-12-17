@@ -1,14 +1,15 @@
+import {BudgetTabs,budgetTitle} from "./BudgetTabs";
 import { getCoreRowModel, useReactTable, flexRender, type ColumnDef } from "@tanstack/react-table";
 import { Plus, RefreshCw } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-	ApiFailure,
+	ApiFailure, validAlerts,listZeroUsageAccounts,type ZeroUsageAccountRow,
 	adjustUsageCredits,
 	createTopupRequest,
 	createUsagePolicy,
 	listTopupRequests,
 	listUsagePolicies,
-	reviewTopupRequest,
+
 	updateUsagePolicy,
 	type CreatePolicyInput,
 	type PolicyScopeType,
@@ -23,6 +24,11 @@ type LoadState = { loading: boolean; items: UsagePolicy[]; nextCursor?: string; 
 type FieldErrors = Record<string, string>;
 
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$/;
+
+function subjectDirectory(host: PraxisUsageHost, scope: PolicyScopeType) {
+  if (scope === "tenant") return undefined;
+  return host.choices?.[scope === "role" ? "roles" : scope === "organization" ? "organizations" : "members"];
+}
 
 export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 	const t = useMemo(() => translator(host.locale), [host.locale]);
@@ -40,7 +46,7 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 	const [togglingId, setTogglingId] = useState<string>();
 	const [toggleError, setToggleError] = useState<string>();
 	const [notice, setNotice] = useState("");
-	const [activeTab, setActiveTab] = useState<"policies" | "topups">("policies");
+	const [activeTab, setActiveTab] = useState<"policies" | "topups">(host.openTopups || host.initialTab==="topups" ? "topups" : "policies");
 	const [topups, setTopups] = useState<{ loading: boolean; items: TopupRequest[]; total: number; error?: string }>({ loading: false, items: [], total: 0 });
 	const [topupPage, setTopupPage] = useState(1);
 	const [topupPageSize, setTopupPageSize] = useState(20);
@@ -84,7 +90,7 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 	async function submitTopup(event: React.FormEvent) {
 		event.preventDefault();
 		const delta = Number(topupDraft.requestedDeltaUnits);
-		if (!Number.isFinite(delta) || delta <= 0 || !topupDraft.reason.trim()) {
+		if (!Number.isSafeInteger(delta) || delta <= 0 || !topupDraft.reason.trim()) {
 			setToggleError("请填写大于 0 的追加额度和申请原因");
 			return;
 		}
@@ -103,41 +109,47 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 			setNotice("追加额度申请已提交");
 			setTopupAttempt((v) => v + 1);
 		} catch (err) {
-			setToggleError(err instanceof Error ? err.message : String(err));
+			setToggleError(err instanceof ApiFailure && err.status===422 ? "该对象没有启用的月度预算策略，请先在预算策略中设置。" : "提交失败，请检查申请对象、周期和额度。");
 		} finally {
 			setTopupBusy(false);
 		}
 	}
 
-	async function handleReviewTopup(req: TopupRequest, decision: "approved" | "rejected") {
-		setTopupBusy(true);
-		setToggleError(undefined);
-		try {
-			await reviewTopupRequest(host, req.requestId, { decision, reviewNote: decision === "approved" ? "已审批通过" : "已驳回" });
-			setNotice(decision === "approved" ? "已批准追加额度申请" : "已驳回追加额度申请");
-			setTopupAttempt((v) => v + 1);
-		} catch (err) {
-			setToggleError(err instanceof Error ? err.message : String(err));
-		} finally {
-			setTopupBusy(false);
+	const [subjects, setSubjects] = useState<Map<string,string>>(new Map());
+	useEffect(() => {
+		const controller = new AbortController();
+		setSubjects(new Map());
+		const scopes = new Set([...state.items, ...topups.items].map(item => item.scopeType));
+		for (const scope of scopes) {
+			const source = subjectDirectory(host, scope);
+			if (!source) continue;
+			void source(controller.signal).then(options => {
+				if (controller.signal.aborted) return;
+				setSubjects(previous => {
+					const names = new Map(previous);
+					for (const option of options) names.set(scope + ":" + option.value, option.label);
+					return names;
+				});
+			}).catch(() => { /* Keep the policy identifiable when the directory is unavailable. */ });
 		}
-	}
+		return () => controller.abort();
+	}, [host, state.items, topups.items]);
 
 	const filtered = useMemo(() => {
 		const term = search.trim().toLowerCase();
 		return state.items.filter((policy) =>
 			(status === "all" || policy.status === status) &&
 			(scope === "all" || policy.scopeType === scope) &&
-			(term === "" || policy.policyId.toLowerCase().includes(term) || policy.subjectId?.toLowerCase().includes(term)),
+			(term === "" || subjects.get(policy.scopeType + ":" + policy.subjectId)?.toLowerCase().includes(term) || policy.policyId.toLowerCase().includes(term) || policy.subjectId?.toLowerCase().includes(term)),
 		);
-	}, [scope, search, state.items, status]);
+	}, [scope, search, state.items, status, subjects]);
 
 	async function togglePolicyStatus(policy: UsagePolicy) {
 		setTogglingId(policy.policyId);
 		setToggleError(undefined);
 		try {
 			const nextStatus = policy.status === "active" ? "disabled" : "active";
-			await updateUsagePolicy(host, { policyId: policy.policyId, expectedRevision: policy.revision, baseCreditUnits: policy.baseCreditUnits, status: nextStatus });
+			await updateUsagePolicy(host, { policyId: policy.policyId, expectedRevision: policy.revision, alertThresholds: policy.alertThresholds, baseCreditUnits: policy.baseCreditUnits, status: nextStatus });
 			completed(t.text("policySaved"));
 		} catch (error) {
 			setToggleError(writeFailure(t, toFailure(error)));
@@ -146,16 +158,33 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 		}
 	}
 
+  const [balances,setBalances]=useState(new Map<string,ZeroUsageAccountRow>());
+  const canRead = host.hasCapability("usage.tenant.read");
+  useEffect(()=>{
+    if(!canRead || !canManage)return;
+    const controller=new AbortController();
+    setBalances(new Map());
+    void Promise.all(["daily","monthly"].map(period=>listZeroUsageAccounts(host,period,controller.signal,"tenant")))
+      .then(pages=>{if(!controller.signal.aborted)setBalances(new Map(pages.flat().map(row=>[row.matchedPolicyId,row])))})
+      .catch(()=>{if(!controller.signal.aborted)setToggleError("本期余额读取失败，请刷新重试。")});
+    return ()=>controller.abort();
+  },[host,canRead,canManage,activeTab,attempt,topupAttempt]);
+
 	const columns = useMemo<Array<ColumnDef<UsagePolicy>>>(() => [
-		{ accessorKey: "policyId", header: t.text("policyId"), cell: ({ row }) => <code>{row.original.policyId}</code> },
+		{ accessorKey: "policyId", header: t.locale==="zh-CN"?"策略名称":t.text("policyId"), cell: ({ row }) => <code>{row.original.policyId}</code> },
 		{ id: "scope", header: t.text("scope"), cell: ({ row }) => {
 			const labelKey = row.original.scopeType === "tenant" ? "scopeTenant" : row.original.scopeType === "organization" ? "scopeOrgUnit" : row.original.scopeType === "role" ? "scopeRole" : "scopeUser";
-			return <span className="pu-primary-cell"><strong>{t.text(labelKey)}</strong>{row.original.subjectId ? <small>{row.original.subjectId}</small> : null}</span>;
+			return <span className="pu-primary-cell"><strong>{t.text(labelKey)}</strong>{row.original.subjectId ? <small>{subjects.get(row.original.scopeType + ":" + row.original.subjectId) ?? row.original.subjectId}</small> : null}</span>;
 		} },
 		{ id: "period", header: t.text("period"), cell: ({ row }) => t.text(row.original.period === "daily" ? "periodDaily" : "periodMonthly") },
-		{ accessorKey: "baseCreditUnits", header: t.text("baseCredits"), cell: ({ row }) => t.number(row.original.baseCreditUnits) },
+		{ accessorKey: "baseCreditUnits", header: t.text("baseCredits"), cell: ({ row }) => <>{t.number(row.original.baseCreditUnits)}{row.original.alertThresholds && <small> · Webhook {row.original.alertThresholds.split(",").join("% / ")}%</small>}</> },
+    ...(canRead?[{id:"balance",header:"本期已用 / 剩余（使用率）",cell:({row})=>{
+      const balance=balances.get(row.original.policyId);
+      if(!balance)return "—";
+      const pct=balance.effectiveCredits>0 ? Math.round(balance.usedCredits*100/balance.effectiveCredits)+"%" : "—";
+      return <span>{t.number(balance.usedCredits)} / {t.number(balance.remainingCredits)} · {pct}</span>
+    }} as ColumnDef<UsagePolicy>]:[]),
 		{ id: "status", header: t.text("status"), cell: ({ row }) => <Badge tone={row.original.status === "active" ? "success" : "neutral"}>{t.text(row.original.status === "active" ? "statusActive" : "statusDisabled")}</Badge> },
-		{ accessorKey: "revision", header: t.text("revision") },
 		{
 			id: "actions",
 			header: t.text("actions"),
@@ -170,7 +199,7 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 				return <RowActions moreLabel={t.text("moreActions")} actions={actions} />;
 			},
 		},
-	], [canAdjust, t, togglingId]);
+	], [canAdjust, t, togglingId, subjects, canRead, balances]);
 	const hasFilters = Boolean(search.trim()) || status !== "all" || scope !== "all";
 	const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
 
@@ -185,10 +214,8 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 
 	return <main className="pu-page">
 		<header className="pu-page-header">
-			<div className="praxis-title"><h1>{t.text("policyTitle")}</h1><praxis-tip label={t.text("policyTitle")} text={t.text("policyDescription")} /></div>
+			<div className="praxis-title"><h1>{budgetTitle(host)}</h1><praxis-tip label={t.text("policyTitle")} text={t.text("policyDescription")} /></div>
 			<div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-				<Button variant={activeTab === "policies" ? "primary" : "ghost"} onClick={() => setActiveTab("policies")}>{t.text("policyTitle")}</Button>
-				<Button variant={activeTab === "topups" ? "primary" : "ghost"} onClick={() => setActiveTab("topups")}>追加额度审批</Button>
 				{activeTab === "policies" ? (
 					<Button ref={createTriggerRef} variant="primary" onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" size={16} />{t.text("createPolicy")}</Button>
 				) : (
@@ -197,6 +224,11 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 			</div>
 		</header>
 
+    <BudgetTabs host={host} current={activeTab} select={next=>{
+      if(next==="policies"||next==="topups"){setActiveTab(next);setNotice("");setToggleError(undefined)}
+      else host.openModelPage?.("/usage/tenant",next)
+    }}/>
+    {activeTab==="policies" && <p className="pu-budget-note">每日和每月额度分别校验。个人策略优先，多角色取基础额度最高的一项。企业和部门共享预算同时生效，任一适用账户耗尽即暂停调用。</p>}
 		{notice ? <div className="pu-notice" role="status">{notice}</div> : null}
 		{toggleError ? <div className="pu-inline-error" role="alert">{toggleError}</div> : null}
 		{activeTab === "topups" ? (
@@ -204,9 +236,11 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 				{topupFormOpen ? (
 					<form className="pu-form" onSubmit={submitTopup} style={{ padding: "12px", marginBottom: "12px", border: "1px solid var(--border, #e2e8f0)", borderRadius: "8px" }}>
 						<div className="pu-form-grid">
-							<label>{t.text("scope")}<Select value={topupDraft.scopeType} onChange={(e) => setTopupDraft({ ...topupDraft, scopeType: e.target.value as PolicyScopeType })} options={[{ value: "user", label: t.text("scopeUser") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "tenant", label: t.text("scopeTenant") }]} /></label>
-							<label>{t.text("subjectId")}<Input value={topupDraft.subjectId} onChange={(e) => setTopupDraft({ ...topupDraft, subjectId: e.target.value })} placeholder="user / org / role ID" /></label>
-							<label>目标周期<Input value={topupDraft.targetPeriod} onChange={(e) => setTopupDraft({ ...topupDraft, targetPeriod: e.target.value })} placeholder="2026-12" /></label>
+							<label>{t.text("scope")}<Select value={topupDraft.scopeType} onChange={(e) => setTopupDraft({ ...topupDraft, scopeType: e.target.value as PolicyScopeType, subjectId: "" })} options={[{ value: "user", label: t.text("scopeUser") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "tenant", label: t.text("scopeTenant") }]} /></label>
+							{topupDraft.scopeType !== "tenant" && <label key={topupDraft.scopeType}>{t.text("subjectId")}{subjectDirectory(host,topupDraft.scopeType)
+                ? <praxis-choice config={{ label:t.text("subjectId"),value:topupDraft.subjectId,load:subjectDirectory(host,topupDraft.scopeType)!,onPick:subjectId=>setTopupDraft({...topupDraft,subjectId}) }} />
+                : <Input value={topupDraft.subjectId} onChange={(e) => setTopupDraft({ ...topupDraft, subjectId: e.target.value })} />}</label>}
+							<label>目标周期<Input type="month" required value={topupDraft.targetPeriod} onChange={(e) => setTopupDraft({ ...topupDraft, targetPeriod: e.target.value })} placeholder="2026-12" /></label>
 							<label>追加额度<Input inputMode="numeric" value={topupDraft.requestedDeltaUnits} onChange={(e) => setTopupDraft({ ...topupDraft, requestedDeltaUnits: e.target.value })} /></label>
 						</div>
 						<label>申请原因<Input value={topupDraft.reason} onChange={(e) => setTopupDraft({ ...topupDraft, reason: e.target.value })} placeholder="请说明业务用途与周期需求" /></label>
@@ -222,25 +256,21 @@ export function PolicyPage({ host }: { host: PraxisUsageHost }) {
 				</div>
 				<div className="pu-table-boundary" aria-busy={topups.loading}>
 					<table className="pu-table">
-						<thead><tr><th>申请 ID</th><th>范围 / 对象</th><th>周期</th><th>追加额度</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
+						<thead><tr><th>申请 ID</th><th>范围 / 对象</th><th>周期</th><th>追加额度</th>{canRead&&<th>本期已用 / 剩余</th>}<th>原因</th><th>状态</th><th>操作</th></tr></thead>
 						<tbody>
-							{topups.error ? <tr><td colSpan={7}><div className="pu-state pu-state--error">{topups.error}</div></td></tr> : null}
-							{!topups.loading && !topups.error && topups.items.length === 0 ? <tr><td colSpan={7}><div className="pu-state pu-state--empty">暂无追加额度申请</div></td></tr> : null}
+							{topups.error ? <tr><td colSpan={canRead?8:7}><div className="pu-state pu-state--error">{topups.error}</div></td></tr> : null}
+							{!topups.loading && !topups.error && topups.items.length === 0 ? <tr><td colSpan={canRead?8:7}><div className="pu-state pu-state--empty">暂无追加额度申请</div></td></tr> : null}
 							{topups.items.map((req) => (
 								<tr key={req.requestId}>
 									<td><code>{req.requestId}</code></td>
-									<td><strong>{req.scopeType}</strong>{req.subjectId ? <small> / {req.subjectId}</small> : null}</td>
+									<td><strong>{t.text(req.scopeType === "tenant" ? "scopeTenant" : req.scopeType === "role" ? "scopeRole" : req.scopeType === "organization" ? "scopeOrgUnit" : "scopeUser")}</strong>{req.subjectId ? <small> / {subjects.get(req.scopeType + ":" + req.subjectId) ?? req.subjectId}</small> : null}</td>
 									<td>{req.targetPeriod}</td>
 									<td>+{t.number(req.requestedDeltaUnits)}</td>
-									<td>{req.reason}</td>
-									<td><Badge tone={req.status === "approved" ? "success" : req.status === "rejected" ? "danger" : "neutral"}>{req.status}</Badge></td>
+									{canRead&&<td>{(()=>{const b=balances.get(req.policyId??"");return b?t.number(b.usedCredits)+" / "+t.number(b.remainingCredits):"—"})()}</td>}
+                  <td>{req.reason}</td>
+									<td><Badge tone={req.status === "approved" ? "success" : req.status === "rejected" ? "danger" : "neutral"}>{({approved:"已通过",pending:"待审批",rejected:"已拒绝"} as Record<string,string>)[req.status]??req.status}</Badge></td>
 									<td>
-										{req.status === "pending" && canAdjust ? (
-											<RowActions moreLabel={t.text("moreActions")} actions={[
-												{ key: "approve", label: "通过", disabled: topupBusy, onClick: () => { void handleReviewTopup(req, "approved"); } },
-												{ key: "reject", label: "驳回", variant: "danger", disabled: topupBusy, onClick: () => { void handleReviewTopup(req, "rejected"); } },
-											]} />
-										) : <span>{req.reviewerId || "-"}</span>}
+										{req.status === "pending" ? (<a href="#company/approvals">前往审批中心</a>) : <span>{req.reviewerId || "-"}</span>}
 									</td>
 								</tr>
 							))}
@@ -312,7 +342,7 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 
 	useEffect(() => {
 		if (!open) return;
-		setValues(policy ? { policyId: policy.policyId, scopeType: policy.scopeType, subjectId: policy.subjectId ?? "", period: policy.period, baseCreditUnits: policy.baseCreditUnits } : { policyId: "", scopeType: "tenant", subjectId: "", period: "monthly", baseCreditUnits: 0 });
+		setValues(policy ? { policyId: policy.policyId, scopeType: policy.scopeType, subjectId: policy.subjectId ?? "", period: policy.period, alertThresholds: policy.alertThresholds, baseCreditUnits: policy.baseCreditUnits } : { policyId: "", scopeType: "tenant", subjectId: "", period: "monthly", baseCreditUnits: 0 });
 		setStatus(policy?.status ?? "active");
 		setErrors({}); setFailure(undefined); setSubmitting(false);
 	}, [open, policy]);
@@ -324,7 +354,7 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 		if (Object.keys(next).length > 0) { queueMicrotask(() => summaryRef.current?.focus()); return; }
 		setSubmitting(true); setFailure(undefined);
 		try {
-			if (policy) await updateUsagePolicy(host, { policyId: policy.policyId, expectedRevision: policy.revision, baseCreditUnits: values.baseCreditUnits, status });
+			if (policy) await updateUsagePolicy(host, { policyId: policy.policyId, expectedRevision: policy.revision, alertThresholds: values.alertThresholds, baseCreditUnits: values.baseCreditUnits, status });
 			else await createUsagePolicy(host, values);
 			onOpenChange(false); onComplete();
 		} catch (error) { setFailure(toFailure(error)); }
@@ -341,23 +371,31 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 		return <Dialog open={open} onOpenChange={(value) => { if (!submitting) onOpenChange(value); }}><ModalContent title={t.text(policy ? "editPolicy" : "createPolicy")} description={t.text(policy ? "policyEditDescription" : "policyCreateDescription")} closeLabel={t.text("close")} restoreFocusRef={restoreFocusRef}>
 		<form className="pu-form" noValidate onSubmit={submit}>
 			{!policy ? (
-				<div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "6px" }}>
-					<span style={{ fontSize: "12px", color: "#64748b" }}>快速模板：</span>
-					{quotaPresets.map((preset) => (
-						<Button key={preset.policyId} type="button" variant="ghost" onClick={() => setValues((cur) => ({ ...cur, policyId: preset.policyId, scopeType: preset.scopeType, period: preset.period, baseCreditUnits: preset.baseCreditUnits }))}>
-							{preset.label}
-						</Button>
-					))}
-				</div>
+				<label>额度模板
+					<Select aria-label="额度模板" disabled={submitting} placeholder="选择模板或手动填写"
+						value={quotaPresets.find(p => p.policyId === values.policyId && p.scopeType === values.scopeType &&
+							p.period === values.period && p.baseCreditUnits === values.baseCreditUnits)?.policyId ?? ""}
+						options={quotaPresets.map(p => ({value: p.policyId, label: p.label}))}
+						onValueChange={id => {
+							const preset = quotaPresets.find(p => p.policyId === id);
+							if (!preset) return;
+							setValues(cur => ({ ...cur, policyId: id, scopeType: preset.scopeType, period: preset.period,
+								subjectId: cur.scopeType === preset.scopeType ? cur.subjectId : "", baseCreditUnits: preset.baseCreditUnits }));
+						}} />
+				</label>
 			) : null}
 			<FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
 			<label>{t.text("policyId")}<Input name="policyId" disabled={Boolean(policy)} autoFocus={!policy} value={values.policyId} onChange={(event) => setValues({ ...values, policyId: event.target.value })} />{errors.policyId ? <small className="pu-field-error">{errors.policyId}</small> : null}</label>
 			<div className="pu-form-grid"><label>{t.text("scope")}<Select disabled={Boolean(policy)} value={values.scopeType} onChange={(event) => setValues({ ...values, scopeType: event.target.value as PolicyScopeType, subjectId: "" })} options={[{ value: "tenant", label: t.text("scopeTenant") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} /></label>
 			<label>{t.text("period")}<Select disabled={Boolean(policy)} value={values.period} onChange={(event) => setValues({ ...values, period: event.target.value as "daily" | "monthly" })} options={[{ value: "daily", label: t.text("periodDaily") }, { value: "monthly", label: t.text("periodMonthly") }]} /></label></div>
-			{values.scopeType !== "tenant" ? <label>{t.text("subjectId")}{!policy && values.scopeType === "user" && host.choices?.members ? <praxis-choice config={{ label: t.text("subjectId"), value: values.subjectId, load: host.choices.members,
+			{values.scopeType !== "tenant" ? <label key={values.scopeType}>{t.text("subjectId")}{!policy && subjectDirectory(host,values.scopeType) ? <praxis-choice config={{ label: t.text("subjectId"), value: values.subjectId, load: subjectDirectory(host,values.scopeType)!,
         onPick: subjectId => setValues({ ...values, subjectId }) }} /> : <Input disabled={Boolean(policy)} value={values.subjectId} onChange={(event) => setValues({ ...values, subjectId: event.target.value })} />}{errors.subjectId ? <small className="pu-field-error">{errors.subjectId}</small> : null}</label> : null}
 			<label>{t.text("baseCredits")}<Input inputMode="numeric" value={values.baseCreditUnits || ""} onChange={(event) => setValues({ ...values, baseCreditUnits: Number(event.target.value) })} />{errors.baseCreditUnits ? <small className="pu-field-error">{errors.baseCreditUnits}</small> : null}</label>
-			{policy ? <label>{t.text("status")}<Select value={status} onChange={(event) => setStatus(event.target.value as "active" | "disabled")} options={[{ value: "active", label: t.text("statusActive") }, { value: "disabled", label: t.text("statusDisabled") }]} /></label> : null}
+			<label>{t.locale==="zh-CN"?"额度用到多少时提醒（%）":"Webhook thresholds (%)"}
+              <Input placeholder="80,100" value={values.alertThresholds ?? ""} onChange={event => setValues({...values,alertThresholds:event.target.value.replace(/，/g,",").replace(/ /g,"")})}/>
+            </label>
+            <small>{t.locale==="zh-CN"?"例如填写 80,100，额度用到 80% 和 100% 时各提醒一次。每个周期最多设置 8 档，留空关闭。接收地址由运维人员配置。":"Leave blank to disable. Up to 8 increasing percentages, comma separated. Each fires once per billing period on settlement. The operator configures the destination."}</small>
+            {policy ? <label>{t.text("status")}<Select value={status} onChange={(event) => setStatus(event.target.value as "active" | "disabled")} options={[{ value: "active", label: t.text("statusActive") }, { value: "disabled", label: t.text("statusDisabled") }]} /></label> : null}
 			<div className="pu-modal-actions"><Button type="button" onClick={() => onOpenChange(false)} disabled={submitting}>{t.text("cancel")}</Button><Button variant="primary" type="submit" disabled={submitting}>{t.text(submitting ? "submitting" : policy ? "save" : "create")}</Button></div>
 		</form>
 	</ModalContent></Dialog>;
@@ -385,10 +423,15 @@ function AdjustmentDialog({ open, onOpenChange, host, t, policy, restoreFocusRef
 	}
 		return <Dialog open={open} onOpenChange={(value) => { if (!submitting) onOpenChange(value); }}><ModalContent title={t.text("adjustCredits")} description={t.text("adjustDescription")} closeLabel={t.text("close")} restoreFocusRef={restoreFocusRef}>
 		<form className="pu-form" noValidate onSubmit={submit}><div className="pu-context-row"><code>{policy?.policyId}</code></div><FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
-			<div role="group" className="pu-delta" aria-label={t.text("creditDirection")}>
-				{([1, -1] as const).map(sign => <Button type="button" key={sign} disabled={submitting} aria-pressed={sign === direction}
-					onClick={() => setDirection(sign)}>{t.text(sign === 1 ? "creditIncrease" : "creditDecrease")}</Button>)}
-			</div>
+			<fieldset className="pu-delta" disabled={submitting}>
+				<legend>{t.text("creditDirection")}</legend>
+				<div>{([1, -1] as const).map(sign => (
+					<label key={sign}>
+						<input type="radio" name="direction" value={sign} checked={sign === direction} onChange={() => setDirection(sign)} />
+						{t.text(sign === 1 ? "creditIncrease" : "creditDecrease")}
+					</label>
+				))}</div>
+			</fieldset>
 			<label><span className="praxis-title">{t.text("creditDelta")}<praxis-tip label={t.text("creditDelta")} text={t.text("currentPeriodOnly")} /></span><Input autoFocus inputMode="numeric" disabled={submitting} value={amount} onChange={event => setAmount(event.target.value)} />{errors.delta ? <small className="pu-field-error">{errors.delta}</small> : null}</label>
 			{Number.isSafeInteger(delta) && delta !== 0 && <output className="pu-delta-preview">{t.text("creditChangePreview")} <strong>{delta > 0 ? "+" : ""}{delta}</strong></output>}
 			<label>{t.text("adjustmentReason")}<Textarea rows={4} value={reason} onChange={(event) => setReason(event.target.value)} />{errors.reason ? <small className="pu-field-error">{errors.reason}</small> : null}</label>
@@ -405,6 +448,7 @@ const FormErrorSummary = React.forwardRef<HTMLDivElement, { errors: FieldErrors;
 
 function validatePolicy(value: CreatePolicyInput, t: Translator): FieldErrors {
 	const errors: FieldErrors = {};
+	if (!validAlerts(value.alertThresholds ?? "")) errors.thresholds = t.locale==="zh-CN"?"请检查阈值，例如 80,100":"Check thresholds, e.g. 80,100";
 	if (!identifier.test(value.policyId)) errors.policyId = value.policyId ? t.text("identifierInvalid") : t.text("fieldRequired");
 	if (value.scopeType !== "tenant" && !identifier.test(value.subjectId)) errors.subjectId = value.subjectId ? t.text("identifierInvalid") : t.text("fieldRequired");
 	if (!Number.isSafeInteger(value.baseCreditUnits) || value.baseCreditUnits < 1) errors.baseCreditUnits = t.text("positiveCredits");
@@ -418,6 +462,7 @@ function newAdjustmentID(): string {
 
 function toFailure(error: unknown): ApiFailure { return error instanceof ApiFailure ? error : new ApiFailure(0, "request_failed"); }
 function writeFailure(t: Translator, failure: ApiFailure): string {
+	if (failure.status === 422) return t.locale==="zh-CN"?"组织尚未配置 Webhook 接收地址，请联系部署管理员。":"Ask the operator to configure the organization webhook.";
 	if (failure.status === 409) return t.text("conflictMessage");
 	if (failure.status === 429) return t.text("rateLimitMessage");
 	if (failure.status === 401 || failure.status === 403) return t.text("permissionDenied");

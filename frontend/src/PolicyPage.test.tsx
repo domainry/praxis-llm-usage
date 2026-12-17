@@ -23,12 +23,19 @@ describe("Usage policy management work surface", () => {
 		assert.equal(screen.queryByLabelText(/tenant/i), null);
 		fireEvent.change(screen.getByLabelText("Policy ID"), { target: { value: "policy-b" } });
 		fireEvent.change(screen.getByLabelText("Base credits"), { target: { value: "250" } });
-		fireEvent.click(screen.getByRole("button", { name: "Create" }));
+		const thresholds = screen.getByLabelText("Webhook thresholds (%)");
+        fireEvent.change(thresholds,{target:{value:"80,80"}});
+        fireEvent.click(screen.getByRole("button", { name: "Create" }));
+        assert.ok(await screen.findByText(/Check thresholds/));
+        assert.equal(requests.some(r=>r.path.endsWith("/create")),false);
+        fireEvent.change(thresholds,{target:{value:"80,100"}});
+        fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
 		await waitFor(() => assert.equal(requests.some((request) => request.path.endsWith("/tenant/policies/create")), true));
 		const write = requests.find((request) => request.path.endsWith("/tenant/policies/create"));
 		assert.equal(new Headers(write?.init?.headers).get("Idempotency-Key"), "policy-b");
-		assert.equal(String(write?.init?.body).includes("tenant_id"), false);
+		assert.equal(JSON.parse(String(write?.init?.body)).alert_thresholds, "80,100");
+        assert.equal(String(write?.init?.body).includes("tenant_id"), false);
 	});
 
 	it("shows adjustment only with the exact capability", async () => {

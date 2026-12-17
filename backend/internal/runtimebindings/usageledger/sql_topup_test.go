@@ -25,8 +25,8 @@ func TestSQLTopupStoreRealLedgerCreditPostingQ03(t *testing.T) {
 	// 2. Submit a topup request for +100 credits
 	nowPeriod := time.Now().UTC().Format("2006-01")
 	req1, err := topupStore.Create(ctx, CreateTopupInput{
-		TenantID:            "tenant-a",
-		RequesterID:         "user-1",
+		TenantID:    "tenant-a",
+		RequesterID: "user-1", Manager: "manager", ApplicantName: "A",
 		PolicyID:            "policy-user-1",
 		ScopeType:           string(domain.ScopeUser),
 		SubjectID:           "user-1",
@@ -38,6 +38,10 @@ func TestSQLTopupStoreRealLedgerCreditPostingQ03(t *testing.T) {
 		t.Fatalf("create req1: %v", err)
 	}
 
+	pending, err := topupStore.List(ctx, "tenant-a", "", "pending", 1, 100)
+	if err != nil || len(pending.Items) != 1 || pending.Items[0].Manager != "manager" || pending.Items[0].ApplicantName != "A" {
+		t.Fatalf("workflow metadata %v %v", pending.Items, err)
+	}
 	// 3. Self-approval MUST be forbidden
 	if _, err := topupStore.Review(ctx, ReviewTopupInput{
 		TenantID:      "tenant-a",
@@ -93,6 +97,10 @@ func TestSQLTopupStoreRealLedgerCreditPostingQ03(t *testing.T) {
 		t.Fatalf("unexpected approved record: %+v", approved)
 	}
 
+	replayed, err := topupStore.Review(ctx, ReviewTopupInput{TenantID: "tenant-a", RequestID: req1.RequestID, ReviewerID: "admin-1", Decision: "approved"})
+	if err != nil || replayed.AdjustmentID != approved.AdjustmentID {
+		t.Fatalf("replay: %v %v", replayed, err)
+	}
 	// 6. Verify REAL ledger entry count == 1 AND REAL account balance == 1100 (1000 base + 100 topup)!
 	var adjustedUnits int64
 	if err := ledgerStore.database.QueryRowContext(ctx,
@@ -183,11 +191,42 @@ func TestSQLiteHierarchicalOrgQuotaQ01AndZeroUsageQ02(t *testing.T) {
 		t.Fatalf("Q01 expected shared org cap denial, got snap=%+v err=%v", snap3, err)
 	}
 
-	// Q02: brand-new zero-usage user emp-zero appears in zero-usage report with matched rule and full balance
+	// Q02: A new member cannot spend the exhausted department budget.
 	rows, err := topupStore.QueryZeroUsageAccounts(ctx, "tenant-a", "monthly", []domain.QuotaMemberContext{{
 		TenantID: "tenant-a", UserID: "emp-zero", OrgIDs: []string{"org-eng"},
 	}})
-	if err != nil || len(rows) != 1 || rows[0].UserID != "emp-zero" || rows[0].MatchedPolicyID != "policy-org-eng" || rows[0].RemainingCredits != 150 {
-		t.Fatalf("Q02 expected emp-zero matched policy-org-eng with 150 remaining, got %+v err=%v", rows, err)
+	if err != nil || len(rows) != 2 || rows[0].MatchedPolicyID != "policy-org-eng" || rows[0].RemainingCredits != 0 || rows[1].RemainingCredits != 340 {
+		t.Fatalf("Q02 expected exhausted department and 340 tenant credits, got %+v err=%v", rows, err)
+	}
+}
+
+func TestTopupMatchesOnlyRequestedMonthlyAccount(t *testing.T) {
+	ledger, service := openUsageStore(t)
+	store, err := NewSQLTopupStore(ledger.database, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	add := func(id string, scope domain.ScopeType, subject, period string) {
+		c := policyCommand(id, scope, subject, 100)
+		c.Period = period
+		if _, _, err := service.CreatePolicy(ctx, managementPrincipal(domain.CapabilityPolicyManage), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("enterprise", domain.ScopeTenant, "", "monthly")
+	add("day", domain.ScopeUser, "u", "daily")
+	req := CreateTopupInput{TenantID: "tenant-a", RequesterID: "u", ScopeType: "user", SubjectID: "u", RequestedDeltaUnits: 1, Reason: "additional tasks"}
+	if _, err := store.Create(ctx, req); !errors.Is(err, domain.ErrNotConfigured) {
+		t.Fatalf("wrong fallback: %v", err)
+	}
+	add("month", domain.ScopeUser, "u", "monthly")
+	req.PolicyID = "enterprise"
+	if _, err := store.Create(ctx, req); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("wrong policy: %v", err)
+	}
+	req.PolicyID = ""
+	if record, err := store.Create(ctx, req); err != nil || record.PolicyID != "month" {
+		t.Fatalf("monthly target: %v %v", record, err)
 	}
 }

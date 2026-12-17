@@ -110,7 +110,13 @@ type UsageAggregate struct {
 	ProviderCostMicros int64
 }
 
+type ReportPoint struct {
+	Key              string
+	Tokens, USD, CNY int64
+}
+type Analysis struct{ Days, Models, Members, Departments, Providers []ReportPoint }
 type UsageOverview struct {
+	Analysis  *Analysis
 	Range     TimeRange
 	Balance   BalanceAggregate
 	Aggregate UsageAggregate
@@ -120,6 +126,8 @@ type InvocationItem struct {
 	InvocationID       string
 	RequestID          string
 	UserID             string
+	OrganizationID     string
+	Currency           string
 	RouteKey           string
 	Protocol           string
 	Provider           string
@@ -188,6 +196,7 @@ type PolicyList struct {
 }
 
 type CreatePolicyCommand struct {
+	AlertThresholds string
 	PolicyID        string
 	ScopeType       ScopeType
 	SubjectID       string
@@ -196,6 +205,7 @@ type CreatePolicyCommand struct {
 }
 
 type UpdatePolicyCommand struct {
+	AlertThresholds  string
 	PolicyID         string
 	ExpectedRevision int64
 	BaseCreditUnits  int64
@@ -211,7 +221,7 @@ func (command UpdatePolicyCommand) hasSupportedStatus() bool {
 }
 
 func (command UpdatePolicyCommand) IsValid() bool {
-	return ValidIdentity(command.PolicyID) && command.BaseCreditUnits >= 1 &&
+	return ValidIdentity(command.PolicyID) && command.BaseCreditUnits >= 1 && ValidThresholds(command.AlertThresholds) &&
 		command.hasValidRevision() && command.hasSupportedStatus()
 }
 

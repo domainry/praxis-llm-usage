@@ -24,7 +24,10 @@ export interface UsageAggregate {
   providerCostMicros?: number;
 }
 
+export interface Point {key:string;tokens:number;usd_micros:number;cny_micros:number}
+export type UsageAnalysis=Record<"days"|"models"|"members"|"departments"|"providers",Point[]>
 export interface UsageOverview {
+ analysis?:UsageAnalysis;
   scope: UsageScope;
   range: UsageRange;
   balance: UsageBalance;
@@ -42,6 +45,8 @@ export interface UsageInvocation {
   invocationId: string;
   requestId: string;
   userId?: string;
+  currency?: "USD" | "CNY";
+  organizationId?: string;
   routeKey: string;
   protocol: string;
   provider: string;
@@ -80,6 +85,7 @@ export interface UsagePolicy {
 	scopeType: PolicyScopeType;
 	subjectId?: string;
 	period: "daily" | "monthly";
+	alertThresholds?: string;
 	baseCreditUnits: number;
 	status: "active" | "disabled";
 	revision: number;
@@ -90,12 +96,14 @@ export interface CreatePolicyInput {
 	scopeType: PolicyScopeType;
 	subjectId: string;
 	period: "daily" | "monthly";
+	alertThresholds?: string;
 	baseCreditUnits: number;
 }
 
 export interface UpdatePolicyInput {
 	policyId: string;
 	expectedRevision: number;
+	alertThresholds?: string;
 	baseCreditUnits: number;
 	status: "active" | "disabled";
 }
@@ -178,9 +186,10 @@ export function createUsagePolicy(host: PraxisUsageHost, input: CreatePolicyInpu
   return writeUsagePolicy(host, "/tenant/policies/create", input.policyId, {
     policy_id: input.policyId,
     scope_type: input.scopeType,
-    subject_id: input.scopeType === "user" ? input.subjectId : "",
+    subject_id: input.scopeType === "tenant" ? "" : input.subjectId,
     period: input.period,
     base_credit_units: input.baseCreditUnits,
+    ...(input.alertThresholds ? { alert_thresholds: input.alertThresholds } : {}),
   }, signal);
 }
 
@@ -188,6 +197,7 @@ export function updateUsagePolicy(host: PraxisUsageHost, input: UpdatePolicyInpu
   return writeUsagePolicy(host, "/tenant/policies/update", `${input.policyId}:revision:${input.expectedRevision}`, {
     policy_id: input.policyId,
     base_credit_units: input.baseCreditUnits,
+    ...(input.alertThresholds ? { alert_thresholds: input.alertThresholds } : {}),
     status: input.status,
   }, signal, input.expectedRevision);
 }
@@ -203,6 +213,7 @@ export async function adjustUsageCredits(host: PraxisUsageHost, input: AdjustCre
 }
 
 export interface TopupRequest {
+  policyId?:string;
   requestId: string;
   tenantId: string;
   requesterId: string;
@@ -247,6 +258,7 @@ export async function listTopupRequests(
     items: rawItems.map((raw) => {
       const r = raw as Record<string, unknown>;
       return {
+        policyId: String(r.policy_id??""),
         requestId: String(r.request_id ?? ""),
         tenantId: String(r.tenant_id ?? ""),
         requesterId: String(r.requester_id ?? ""),
@@ -286,29 +298,6 @@ export async function createTopupRequest(
         target_period: input.targetPeriod,
         requested_delta_units: input.requestedDeltaUnits,
         reason: input.reason,
-      }),
-      signal,
-    },
-  });
-  await responseJSON(response);
-}
-
-export async function reviewTopupRequest(
-  host: PraxisUsageHost,
-  requestId: string,
-  input: { decision: "approved" | "rejected"; reviewNote?: string; confirmCrossCycle?: boolean },
-  signal?: AbortSignal,
-): Promise<void> {
-  const response = await host.request({
-    audience: usageAudience,
-    path: `${basePath}/topup-requests/${encodeURIComponent(requestId)}/review`,
-    init: {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({
-        decision: input.decision,
-        review_note: input.reviewNote ?? "",
-        confirm_cross_cycle: Boolean(input.confirmCrossCycle),
       }),
       signal,
     },
@@ -400,11 +389,18 @@ function parsePolicyPage(value: unknown): CursorPage<UsagePolicy> {
 	};
 }
 
+export function validAlerts(value: string) {
+  if (!value) return true;
+  const parts = value.split(",");
+  return parts.length <= 8 && parts.every((part,i) => /^([1-9][0-9]?|100)$/.test(part) && (i===0 || Number(part)>Number(parts[i-1])));
+}
+
 function parsePolicy(value: unknown, writeResponse: boolean): UsagePolicy {
 	if (!isRecord(value)) invalidResponse();
 	const needsSubject = value.scope_type === "user" || value.scope_type === "organization" || value.scope_type === "role";
-	const keys = ["policy_id", "scope_type", ...(needsSubject ? ["subject_id"] : []), "period", "base_credit_units", "status", "revision", ...(writeResponse ? ["replayed"] : [])];
+	const keys = ["policy_id", "scope_type", ...(needsSubject ? ["subject_id"] : []), "period", "base_credit_units", "status", "revision", ...("alert_thresholds" in value ? ["alert_thresholds"] : []), ...(writeResponse ? ["replayed"] : [])];
 	if (!exactKeys(value, keys) || !validIdentity(value.policy_id) ||
+        ("alert_thresholds" in value && (typeof value.alert_thresholds !== "string" || !validAlerts(value.alert_thresholds))) ||
 		(value.scope_type !== "tenant" && value.scope_type !== "organization" && value.scope_type !== "role" && value.scope_type !== "user") ||
 		(needsSubject && !validIdentity(value.subject_id)) ||
 		(value.period !== "daily" && value.period !== "monthly") || !nonNegativeSafeInteger(value.base_credit_units) || value.base_credit_units < 1 ||
@@ -416,18 +412,20 @@ function parsePolicy(value: unknown, writeResponse: boolean): UsagePolicy {
 		...(needsSubject ? { subjectId: value.subject_id as string } : {}),
 		period: value.period as "daily" | "monthly",
 		baseCreditUnits: value.base_credit_units as number,
+        ...(value.alert_thresholds ? {alertThresholds:value.alert_thresholds as string} : {}),
 		status: value.status as "active" | "disabled",
 		revision: value.revision as number,
 	};
 }
 
 export function parseOverview(value: unknown, expectedScope: UsageScope, expectedRange: UsageRange): UsageOverview {
-  if (!isRecord(value) || !exactKeys(value, ["scope", "from_ms", "to_ms", "balance", "usage"]) || value.scope !== expectedScope ||
+  const withReport=expectedScope==="tenant"&&isRecord(value)&&"analysis" in value
+  if (!isRecord(value) || !exactKeys(value, ["scope", "from_ms", "to_ms", "balance", "usage",...(withReport?["analysis"]:[])]) || value.scope !== expectedScope ||
       value.from_ms !== expectedRange.fromMs || value.to_ms !== expectedRange.toMs || !isRecord(value.balance) || !isRecord(value.usage) ||
       !exactKeys(value.balance, ["account_count", "base_credit_units", "adjusted_credit_units", "available_credit_units", "consumed_credit_units", "remaining_credit_units"])) {
     invalidResponse();
   }
-  const usageKeys = expectedScope === "tenant"
+  const usageKeys = expectedScope === "tenant"&&!withReport
     ? ["invocation_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "charged_credit_units", "provider_cost_micros"]
     : ["invocation_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "charged_credit_units"];
   if (!exactKeys(value.usage, usageKeys)) invalidResponse();
@@ -441,10 +439,11 @@ export function parseOverview(value: unknown, expectedScope: UsageScope, expecte
   ];
   if (!balanceValues.every(nonNegativeSafeInteger) || !usageValues.every(nonNegativeSafeInteger) ||
       !Number.isSafeInteger(usageValues.map(Number).reduce((total, item) => total + item, 0)) ||
-      expectedScope === "tenant" && !nonNegativeSafeInteger(value.usage.provider_cost_micros)) invalidResponse();
+      expectedScope === "tenant"&&!withReport && !nonNegativeSafeInteger(value.usage.provider_cost_micros)) invalidResponse();
   return {
     scope: expectedScope,
     range: expectedRange,
+    ...(withReport?{analysis:parseAnalysis(value.analysis,expectedRange,usageValues.slice(1,5).reduce<number>((n,v)=>n+Number(v),0))}:{}),
     balance: {
       accountCount: value.balance.account_count as number,
       baseCreditUnits: value.balance.base_credit_units as number,
@@ -460,7 +459,7 @@ export function parseOverview(value: unknown, expectedScope: UsageScope, expecte
       cacheReadTokens: value.usage.cache_read_tokens as number,
       cacheWriteTokens: value.usage.cache_write_tokens as number,
       chargedCreditUnits: value.usage.charged_credit_units as number,
-      ...(expectedScope === "tenant" ? { providerCostMicros: value.usage.provider_cost_micros as number } : {}),
+      ...(expectedScope === "tenant"&&!withReport ? { providerCostMicros: value.usage.provider_cost_micros as number } : {}),
     },
   };
 }
@@ -480,11 +479,11 @@ function parseInvocation(value: unknown, scope: UsageScope): UsageInvocation {
   const keys = [
     "invocation_id", "request_id", ...(scope === "tenant" ? ["user_id"] : []), "route_key", "protocol", "provider",
     "provider_model", "outcome", "reached_provider", "usage_source", "usage_trusted", "tokens", "charged_credit_units",
-    ...(scope === "tenant" ? ["provider_cost_micros"] : []), "occurred_at_ms", "recorded_at_ms",
+    ...(scope === "tenant" ? ["provider_cost_micros", "currency", "organization_id"] : []), "occurred_at_ms", "recorded_at_ms",
   ];
   if (!exactKeys(value, keys) || !isRecord(value.tokens) || !exactKeys(value.tokens, ["input", "output", "cache_read", "cache_write"]) ||
       ![value.invocation_id, value.request_id, value.route_key, value.protocol, value.provider, value.provider_model, value.outcome, value.usage_source].every(validIdentity) ||
-      scope === "tenant" && !validIdentity(value.user_id) || typeof value.reached_provider !== "boolean" || typeof value.usage_trusted !== "boolean" ||
+      scope === "tenant" && (!validIdentity(value.user_id) || (value.currency !== "USD" && value.currency !== "CNY") || (value.organization_id !== "" && !validIdentity(value.organization_id))) || typeof value.reached_provider !== "boolean" || typeof value.usage_trusted !== "boolean" ||
       ![value.tokens.input, value.tokens.output, value.tokens.cache_read, value.tokens.cache_write, value.charged_credit_units].every(nonNegativeSafeInteger) ||
       !Number.isSafeInteger([value.tokens.input, value.tokens.output, value.tokens.cache_read, value.tokens.cache_write].map(Number).reduce((total, item) => total + item, 0)) ||
       scope === "tenant" && !nonNegativeSafeInteger(value.provider_cost_micros) || !validMillis(value.occurred_at_ms) || !validMillis(value.recorded_at_ms)) {
@@ -493,7 +492,7 @@ function parseInvocation(value: unknown, scope: UsageScope): UsageInvocation {
   return {
     invocationId: value.invocation_id as string,
     requestId: value.request_id as string,
-    ...(scope === "tenant" ? { userId: value.user_id as string } : {}),
+    ...(scope === "tenant" ? { userId: value.user_id as string, currency: value.currency as "USD" | "CNY", organizationId: value.organization_id as string } : {}),
     routeKey: value.route_key as string,
     protocol: value.protocol as string,
     provider: value.provider as string,
@@ -649,10 +648,11 @@ export async function listZeroUsageAccounts(
   host: PraxisUsageHost,
   period = "monthly",
   signal?: AbortSignal,
+  scope: UsageScope = "own",
 ): Promise<ZeroUsageAccountRow[]> {
   const response = await host.request({
     audience: usageAudience,
-    path: `${basePath}/zero-usage-accounts?period=${encodeURIComponent(period)}`,
+    path: `${basePath}/zero-usage-accounts?period=${encodeURIComponent(period)}&scope=${scope}`,
     init: { method: "GET", headers: { Accept: "application/json" }, signal },
   });
   const data = (await responseJSON(response)) as Record<string, unknown>;
@@ -671,4 +671,28 @@ export async function listZeroUsageAccounts(
       invocationCount: Number(r.invocation_count ?? 0),
     };
   });
+}
+
+function parseAnalysis(value:unknown,range:UsageRange,total:number):UsageAnalysis{
+ if(!isRecord(value)||!exactKeys(value,["days","models","members","departments","providers"]))invalidResponse()
+ const first=Math.floor(range.fromMs/86400000),length=Math.ceil(range.toMs/86400000)-first
+ function points(raw:unknown,key:keyof UsageAnalysis){
+ if(!Array.isArray(raw)||(key==="days"?raw.length!==length:key!=="providers" && raw.length>10))invalidResponse()
+ const seen=new Set<string>()
+ let prior=Number.MAX_SAFE_INTEGER
+ const items=raw.map((p,i)=>{
+ if(!isRecord(p)||!exactKeys(p,["key","tokens","usd_micros","cny_micros"])||
+ !(validIdentity(p.key)||key==="departments"&&p.key==="")||seen.has(p.key)||
+ !nonNegativeSafeInteger(p.tokens)||!nonNegativeSafeInteger(p.usd_micros)||!nonNegativeSafeInteger(p.cny_micros))invalidResponse()
+ if(key==="days"?p.key!==new Date((first+i)*86400000).toISOString().slice(0,10):key!=="providers" && p.tokens>prior)invalidResponse()
+ prior=p.tokens;seen.add(p.key)
+ return {key:p.key,tokens:p.tokens,usd_micros:p.usd_micros,cny_micros:p.cny_micros}
+ })
+ for(const metric of ["tokens","usd_micros","cny_micros"] as const){
+ const sum=items.reduce((n,p)=>n+p[metric],0)
+ if(!Number.isSafeInteger(sum)||metric==="tokens"&&(key==="days"?sum!==total:sum>total))invalidResponse()
+ }
+ return items
+ }
+ return {providers:points(value.providers,"providers"),days:points(value.days,"days"),models:points(value.models,"models"),members:points(value.members,"members"),departments:points(value.departments,"departments")}
 }

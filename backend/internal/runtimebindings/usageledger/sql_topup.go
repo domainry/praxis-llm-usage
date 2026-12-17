@@ -14,22 +14,23 @@ import (
 )
 
 type TopupRequestRecord struct {
-	RequestID           string `json:"request_id"`
-	TenantID            string `json:"tenant_id"`
-	RequesterID         string `json:"requester_id"`
-	PolicyID            string `json:"policy_id"`
-	ScopeType           string `json:"scope_type"`
-	SubjectID           string `json:"subject_id"`
-	TargetPeriod        string `json:"target_period"`
-	RequestedDeltaUnits int64  `json:"requested_delta_units"`
-	Reason              string `json:"reason"`
-	Status              string `json:"status"`
-	ReviewerID          string `json:"reviewer_id,omitempty"`
-	ReviewNote          string `json:"review_note,omitempty"`
-	AdjustmentID        string `json:"adjustment_id,omitempty"`
-	CreatedAtMs         int64  `json:"created_at_ms"`
-	ReviewedAtMs        int64  `json:"reviewed_at_ms,omitempty"`
-	CreditedAtMs        int64  `json:"credited_at_ms,omitempty"`
+	Manager, ApplicantName string `json:"-"`
+	RequestID              string `json:"request_id"`
+	TenantID               string `json:"tenant_id"`
+	RequesterID            string `json:"requester_id"`
+	PolicyID               string `json:"policy_id"`
+	ScopeType              string `json:"scope_type"`
+	SubjectID              string `json:"subject_id"`
+	TargetPeriod           string `json:"target_period"`
+	RequestedDeltaUnits    int64  `json:"requested_delta_units"`
+	Reason                 string `json:"reason"`
+	Status                 string `json:"status"`
+	ReviewerID             string `json:"reviewer_id,omitempty"`
+	ReviewNote             string `json:"review_note,omitempty"`
+	AdjustmentID           string `json:"adjustment_id,omitempty"`
+	CreatedAtMs            int64  `json:"created_at_ms"`
+	ReviewedAtMs           int64  `json:"reviewed_at_ms,omitempty"`
+	CreditedAtMs           int64  `json:"credited_at_ms,omitempty"`
 }
 
 type TopupPage struct {
@@ -40,14 +41,15 @@ type TopupPage struct {
 }
 
 type CreateTopupInput struct {
-	TenantID            string
-	RequesterID         string
-	PolicyID            string
-	ScopeType           string
-	SubjectID           string
-	TargetPeriod        string
-	RequestedDeltaUnits int64
-	Reason              string
+	Manager, ApplicantName string
+	TenantID               string
+	RequesterID            string
+	PolicyID               string
+	ScopeType              string
+	SubjectID              string
+	TargetPeriod           string
+	RequestedDeltaUnits    int64
+	Reason                 string
 }
 
 type ReviewTopupInput struct {
@@ -92,6 +94,9 @@ func (s *SQLTopupStore) ph(index int) string {
 }
 
 func (s *SQLTopupStore) ensureSchema(ctx context.Context) error {
+	if _, e := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS usage_topup_applicants(request_id VARCHAR(64) PRIMARY KEY,manager TEXT NOT NULL,display_name TEXT NOT NULL)`); e != nil {
+		return e
+	}
 	ddl := `CREATE TABLE IF NOT EXISTS usage_topup_requests (
 		request_id VARCHAR(64) PRIMARY KEY,
 		tenant_id VARCHAR(128) NOT NULL,
@@ -113,31 +118,22 @@ func (s *SQLTopupStore) ensureSchema(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("create usage_topup_requests table: %w", err)
 	}
-	// Idempotent column upgrades for existing tables created before policy_id / adjustment_id
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE usage_topup_requests ADD COLUMN policy_id VARCHAR(256) NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE usage_topup_requests ADD COLUMN adjustment_id VARCHAR(256) NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_usage_topup_tenant_created ON usage_topup_requests (tenant_id, created_at_ms DESC)`)
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_usage_topup_tenant_created ON usage_topup_requests (tenant_id, created_at_ms DESC)`); err != nil {
+		return fmt.Errorf("create usage_topup_requests index: %w", err)
+	}
 	return nil
 }
 
-func (s *SQLTopupStore) resolvePolicyID(ctx context.Context, tenantID, scopeType, subjectID string) string {
-	var policyID string
-	q := fmt.Sprintf(
-		`SELECT policy_id FROM usage_policies WHERE tenant_id = %s AND scope_type = %s AND subject_id = %s AND status = 'active' LIMIT 1`,
-		s.ph(1), s.ph(2), s.ph(3),
-	)
-	if err := s.db.QueryRowContext(ctx, q, tenantID, scopeType, subjectID).Scan(&policyID); err == nil && strings.TrimSpace(policyID) != "" {
-		return strings.TrimSpace(policyID)
+// A month-specific request must never credit a different subject or a daily account.
+func (s *SQLTopupStore) monthlyPolicy(ctx context.Context, tenantID, scopeType, subjectID string) (string, error) {
+	q := fmt.Sprintf(`SELECT policy_id FROM usage_policies WHERE tenant_id=%s AND scope_type=%s
+ AND subject_id=%s AND period='monthly' AND status='active'`, s.ph(1), s.ph(2), s.ph(3))
+	var id string
+	err := s.db.QueryRowContext(ctx, q, tenantID, scopeType, subjectID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", domain.ErrNotConfigured
 	}
-	// Fallback to tenant-level active policy if no exact scope policy exists
-	qTenant := fmt.Sprintf(
-		`SELECT policy_id FROM usage_policies WHERE tenant_id = %s AND scope_type = 'tenant' AND status = 'active' LIMIT 1`,
-		s.ph(1),
-	)
-	if err := s.db.QueryRowContext(ctx, qTenant, tenantID).Scan(&policyID); err == nil {
-		return strings.TrimSpace(policyID)
-	}
-	return ""
+	return id, err
 }
 
 func (s *SQLTopupStore) Create(ctx context.Context, input CreateTopupInput) (TopupRequestRecord, error) {
@@ -164,9 +160,15 @@ func (s *SQLTopupStore) Create(ctx context.Context, input CreateTopupInput) (Top
 	default:
 		return TopupRequestRecord{}, domain.ErrInvalid
 	}
-	policyID := strings.TrimSpace(input.PolicyID)
-	if policyID == "" {
-		policyID = s.resolvePolicyID(ctx, tenantID, scopeType, subjectID)
+	if _, err := time.Parse("2006-01", targetPeriod); err != nil {
+		return TopupRequestRecord{}, domain.ErrInvalid
+	}
+	policyID, err := s.monthlyPolicy(ctx, tenantID, scopeType, subjectID)
+	if err != nil {
+		return TopupRequestRecord{}, err
+	}
+	if supplied := strings.TrimSpace(input.PolicyID); supplied != "" && supplied != policyID {
+		return TopupRequestRecord{}, domain.ErrInvalid
 	}
 	id := "topup_" + randomHex(8)
 	nowMs := s.now().UnixMilli()
@@ -190,13 +192,21 @@ func (s *SQLTopupStore) Create(ctx context.Context, input CreateTopupInput) (Top
 		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8),
 		s.ph(9), s.ph(10), s.ph(11), s.ph(12), s.ph(13), s.ph(14), s.ph(15), s.ph(16),
 	)
-	if _, err := s.db.ExecContext(ctx, q,
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return TopupRequestRecord{}, e
+	}
+	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO usage_topup_applicants VALUES(%s,%s,%s)", s.ph(1), s.ph(2), s.ph(3)), rec.RequestID, input.Manager, input.ApplicantName); e != nil {
+		return TopupRequestRecord{}, e
+	}
+	if _, err := tx.ExecContext(ctx, q,
 		rec.RequestID, rec.TenantID, rec.RequesterID, rec.PolicyID, rec.ScopeType, rec.SubjectID, rec.TargetPeriod,
 		rec.RequestedDeltaUnits, rec.Reason, rec.Status, "", "", "", rec.CreatedAtMs, int64(0), int64(0),
 	); err != nil {
 		return TopupRequestRecord{}, err
 	}
-	return rec, nil
+	return rec, tx.Commit()
 }
 
 func (s *SQLTopupStore) List(ctx context.Context, tenantID, requesterFilter, statusFilter string, page, pageSize int) (TopupPage, error) {
@@ -234,9 +244,9 @@ func (s *SQLTopupStore) List(ctx context.Context, tenantID, requesterFilter, sta
 	listSQL := fmt.Sprintf(
 		`SELECT request_id, tenant_id, requester_id, policy_id, scope_type, subject_id, target_period,
 		        requested_delta_units, reason, status, reviewer_id, review_note, adjustment_id,
-		        created_at_ms, reviewed_at_ms, credited_at_ms
-		 FROM usage_topup_requests
-		 WHERE %s
+		        created_at_ms, reviewed_at_ms, credited_at_ms,COALESCE(manager,''),COALESCE(display_name,'')
+ FROM usage_topup_requests LEFT JOIN usage_topup_applicants USING(request_id)
+ WHERE %s
 		 ORDER BY created_at_ms DESC, request_id DESC
 		 LIMIT %s OFFSET %s`,
 		whereSQL, s.ph(idx), s.ph(idx+1),
@@ -254,7 +264,7 @@ func (s *SQLTopupStore) List(ctx context.Context, tenantID, requesterFilter, sta
 		if err := rows.Scan(
 			&rec.RequestID, &rec.TenantID, &rec.RequesterID, &rec.PolicyID, &rec.ScopeType, &rec.SubjectID,
 			&rec.TargetPeriod, &rec.RequestedDeltaUnits, &rec.Reason, &rec.Status,
-			&rec.ReviewerID, &rec.ReviewNote, &rec.AdjustmentID, &rec.CreatedAtMs, &rec.ReviewedAtMs, &rec.CreditedAtMs,
+			&rec.ReviewerID, &rec.ReviewNote, &rec.AdjustmentID, &rec.CreatedAtMs, &rec.ReviewedAtMs, &rec.CreditedAtMs, &rec.Manager, &rec.ApplicantName,
 		); err != nil {
 			return TopupPage{}, err
 		}
@@ -299,6 +309,9 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 		return TopupRequestRecord{}, err
 	}
 
+	if rec.Status == decision && rec.ReviewerID == reviewerID {
+		return rec, nil
+	}
 	if rec.Status != "pending" {
 		return TopupRequestRecord{}, domain.ErrConflict
 	}
@@ -312,8 +325,14 @@ func (s *SQLTopupStore) Review(ctx context.Context, input ReviewTopupInput) (Top
 	if decision == "approved" && rec.TargetPeriod != currentPeriod && !input.ConfirmCrossCycle {
 		return TopupRequestRecord{}, fmt.Errorf("cross-period topup requires explicit confirmation: %w", domain.ErrConflict)
 	}
-	if rec.PolicyID == "" {
-		rec.PolicyID = s.resolvePolicyID(ctx, tenantID, rec.ScopeType, rec.SubjectID)
+	if decision == "approved" {
+		id, err := s.monthlyPolicy(ctx, tenantID, rec.ScopeType, rec.SubjectID)
+		if err != nil {
+			return TopupRequestRecord{}, err
+		}
+		if id != rec.PolicyID {
+			return TopupRequestRecord{}, domain.ErrConflict
+		}
 	}
 
 	// Step 2 (Q03): On approval, MUST post the real credit adjustment to the usage ledger BEFORE marking approved!
@@ -367,56 +386,59 @@ func (s *SQLTopupStore) QueryZeroUsageAccounts(ctx context.Context, tenantID str
 	if strings.TrimSpace(period) == "" {
 		period = "monthly"
 	}
-	qPolicies := fmt.Sprintf(
-		`SELECT policy_id, tenant_id, scope_type, subject_id, period, base_credit_units, status, revision
-		 FROM usage_policies WHERE tenant_id = %s AND status = 'active'`,
-		s.ph(1),
-	)
-	pRows, err := s.db.QueryContext(ctx, qPolicies, tenantID)
+	start, _, err := (domain.Policy{Period: period}).PeriodRange(s.now())
 	if err != nil {
 		return nil, err
 	}
+	// A policy edit changes future periods. The open account holds the actual limit.
+	q := fmt.Sprintf(`SELECT p.policy_id,p.tenant_id,p.scope_type,p.subject_id,p.period,p.base_credit_units,p.status,p.revision,
+ COALESCE(a.base_credit_units,p.base_credit_units), COALESCE(a.adjusted_credit_units,0),COALESCE(a.consumed_credit_units,0)
+ FROM usage_policies p LEFT JOIN usage_accounts a ON a.tenant_id=p.tenant_id AND a.policy_id=p.policy_id AND a.period_start_ms=%s
+ WHERE p.tenant_id=%s AND p.period=%s AND p.status='active' ORDER BY p.policy_id`, s.ph(1), s.ph(2), s.ph(3))
+	rows, err := s.db.QueryContext(ctx, q, start.UnixMilli(), tenantID, period)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var policies []domain.Policy
-	for pRows.Next() {
+	balances := map[string]domain.AccountQuotaSummary{}
+	for rows.Next() {
 		var p domain.Policy
-		var st string
-		if err := pRows.Scan(&p.PolicyID, &p.TenantID, &st, &p.SubjectID, &p.Period, &p.BaseCreditUnits, &p.Status, &p.Revision); err != nil {
-			pRows.Close()
+		var row domain.AccountQuotaSummary
+		if err := rows.Scan(&p.PolicyID, &p.TenantID, &p.ScopeType, &p.SubjectID, &p.Period, &p.BaseCreditUnits, &p.Status, &p.Revision, &row.EffectiveCredits, &row.AdjustedCredits, &row.UsedCredits); err != nil {
 			return nil, err
 		}
-		p.ScopeType = domain.ScopeType(st)
+		row.UserID = p.SubjectID
+		if p.ScopeType == domain.ScopeTenant {
+			row.UserID = tenantID
+		}
+		row.MatchedScope = p.ScopeType
+		row.MatchedPolicyID = p.PolicyID
+		row.EffectiveCredits += row.AdjustedCredits
+		row.RemainingCredits = max(0, row.EffectiveCredits-row.UsedCredits)
 		policies = append(policies, p)
+		balances[p.PolicyID] = row
 	}
-	pRows.Close()
-
-	// Load actual consumed/adjusted units from usage_accounts for current tenant
-	qAcc := fmt.Sprintf(
-		`SELECT subject_id, scope_type, COALESCE(SUM(consumed_credit_units), 0), COALESCE(SUM(adjusted_credit_units), 0)
-		 FROM usage_accounts WHERE tenant_id = %s GROUP BY subject_id, scope_type`,
-		s.ph(1),
-	)
-	aRows, err := s.db.QueryContext(ctx, qAcc, tenantID)
-	if err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	usageTotals := make(map[string]domain.AccountUsageTotals)
-	for aRows.Next() {
-		var subj, st string
-		var consumed, adjusted int64
-		if err := aRows.Scan(&subj, &st, &consumed, &adjusted); err != nil {
-			aRows.Close()
-			return nil, err
+	out := []domain.AccountQuotaSummary{}
+	if members == nil {
+		for _, p := range policies {
+			out = append(out, balances[p.PolicyID])
 		}
-		if st == string(domain.ScopeUser) {
-			usageTotals[subj] = domain.AccountUsageTotals{
-				UsedCredits:     consumed,
-				AdjustedCredits: adjusted,
+	} else {
+		for _, m := range members {
+			for _, p := range domain.AdmissionPolicies(policies, m) {
+				row := balances[p.PolicyID]
+				if p.ScopeType == domain.ScopeUser {
+					row.DisplayName = m.DisplayName
+				}
+				out = append(out, row)
 			}
 		}
 	}
-	aRows.Close()
-
-	return domain.BuildAccountQuotaReport(members, policies, period, usageTotals), nil
+	return out, nil
 }
 
 func randomHex(n int) string {

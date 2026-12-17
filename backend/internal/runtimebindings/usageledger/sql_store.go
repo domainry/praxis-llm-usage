@@ -183,7 +183,7 @@ func (transaction *sqlTransaction) SaveExternalAgentObservation(ctx context.Cont
 
 func (transaction *sqlTransaction) PolicyForUpdate(ctx context.Context, tenantID, policyID string) (domain.Policy, error) {
 	selectPolicy := query.NewSelectBuilder(transaction.renderer, policyTable).
-		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "base_credit_units", "status", "revision").
+		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "alert_thresholds", "base_credit_units", "status", "revision").
 		Where(query.And(query.Equal("tenant_id", tenantID), query.Equal("policy_id", policyID)))
 	locked, err := transaction.profile.ApplyClaimLock(selectPolicy, false)
 	if err != nil {
@@ -197,7 +197,7 @@ func (transaction *sqlTransaction) PolicyForUpdate(ctx context.Context, tenantID
 	var scopeType string
 	err = transaction.database.QueryRowContext(ctx, statement, arguments...).Scan(
 		&policy.PolicyID, &policy.TenantID, &scopeType, &policy.SubjectID, &policy.Period,
-		&policy.BaseCreditUnits, &policy.Status, &policy.Revision,
+		&policy.AlertThresholds, &policy.BaseCreditUnits, &policy.Status, &policy.Revision,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Policy{}, domain.ErrNotFound
@@ -221,7 +221,7 @@ func (transaction *sqlTransaction) PolicyChangeForRevision(
 	statement, arguments, err := query.NewSelectBuilder(transaction.renderer, policyChangeTable).
 		Columns(
 			"change_id", "command_digest", "change_digest", "operation", "scope_type", "subject_id", "period",
-			"base_credit_units", "status", "previous_revision", "actor_id", "authorization_revision", "occurred_at_ms",
+			"alert_thresholds", "base_credit_units", "status", "previous_revision", "actor_id", "authorization_revision", "occurred_at_ms",
 		).
 		Where(query.And(
 			query.Equal("tenant_id", tenantID), query.Equal("policy_id", policyID),
@@ -236,7 +236,7 @@ func (transaction *sqlTransaction) PolicyChangeForRevision(
 	var occurredAtMillis int64
 	err = transaction.database.QueryRowContext(ctx, statement, arguments...).Scan(
 		&change.ChangeID, &change.CommandDigest, &change.ChangeDigest, &change.Operation, &scopeType,
-		&change.SubjectID, &change.Period, &change.BaseCreditUnits, &change.Status, &change.PreviousRevision,
+		&change.SubjectID, &change.Period, &change.AlertThresholds, &change.BaseCreditUnits, &change.Status, &change.PreviousRevision,
 		&change.ActorID, &change.AuthorizationRevision, &occurredAtMillis,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -261,10 +261,10 @@ func (transaction *sqlTransaction) InsertPolicy(ctx context.Context, policy doma
 		return domain.ErrInvalid
 	}
 	statement, arguments, err := query.NewInsertBuilder(transaction.renderer, policyTable).
-		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "base_credit_units", "status", "revision", "created_at_ms", "updated_at_ms").
+		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "alert_thresholds", "base_credit_units", "status", "revision", "created_at_ms", "updated_at_ms").
 		Values(
 			policy.PolicyID, policy.TenantID, string(policy.ScopeType), policy.SubjectID, policy.Period,
-			policy.BaseCreditUnits, policy.Status, policy.Revision, change.OccurredAt.UTC().UnixMilli(),
+			policy.AlertThresholds, policy.BaseCreditUnits, policy.Status, policy.Revision, change.OccurredAt.UTC().UnixMilli(),
 			change.OccurredAt.UTC().UnixMilli(),
 		).
 		Build()
@@ -288,7 +288,7 @@ func (transaction *sqlTransaction) SavePolicy(
 		return domain.ErrInvalid
 	}
 	statement, arguments, err := query.NewUpdateBuilder(transaction.renderer, policyTable).
-		Set("base_credit_units", policy.BaseCreditUnits).
+		Set("alert_thresholds", policy.AlertThresholds).Set("base_credit_units", policy.BaseCreditUnits).
 		Set("status", policy.Status).
 		Set("revision", policy.Revision).
 		Set("updated_at_ms", change.OccurredAt.UTC().UnixMilli()).
@@ -318,13 +318,13 @@ func (transaction *sqlTransaction) insertPolicyChange(ctx context.Context, chang
 	statement, arguments, err := query.NewInsertBuilder(transaction.renderer, policyChangeTable).
 		Columns(
 			"tenant_id", "change_id", "policy_id", "operation", "actor_id", "authorization_revision",
-			"command_digest", "change_digest", "scope_type", "subject_id", "period", "base_credit_units",
+			"command_digest", "change_digest", "scope_type", "subject_id", "period", "alert_thresholds", "base_credit_units",
 			"status", "previous_revision", "policy_revision", "occurred_at_ms",
 		).
 		Values(
 			change.TenantID, change.ChangeID, change.PolicyID, change.Operation, change.ActorID,
 			change.AuthorizationRevision, change.CommandDigest, change.ChangeDigest, string(change.ScopeType),
-			change.SubjectID, change.Period, change.BaseCreditUnits, change.Status, change.PreviousRevision,
+			change.SubjectID, change.Period, change.AlertThresholds, change.BaseCreditUnits, change.Status, change.PreviousRevision,
 			change.PolicyRevision, change.OccurredAt.UTC().UnixMilli(),
 		).
 		Build()
@@ -376,7 +376,7 @@ func (transaction *sqlTransaction) loadAdmission(ctx context.Context, builder *q
 
 func (transaction *sqlTransaction) ActivePolicies(ctx context.Context, tenantID, userID string) ([]domain.Policy, error) {
 	statement, arguments, err := query.NewSelectBuilder(transaction.renderer, policyTable).
-		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "base_credit_units", "status", "revision").
+		Columns("policy_id", "tenant_id", "scope_type", "subject_id", "period", "alert_thresholds", "base_credit_units", "status", "revision").
 		Where(query.And(
 			query.Equal("tenant_id", tenantID),
 			query.Equal("status", "active"),
@@ -401,7 +401,7 @@ func (transaction *sqlTransaction) ActivePolicies(ctx context.Context, tenantID,
 	for rows.Next() {
 		var policy domain.Policy
 		var scopeType string
-		if err := rows.Scan(&policy.PolicyID, &policy.TenantID, &scopeType, &policy.SubjectID, &policy.Period, &policy.BaseCreditUnits, &policy.Status, &policy.Revision); err != nil {
+		if err := rows.Scan(&policy.PolicyID, &policy.TenantID, &scopeType, &policy.SubjectID, &policy.Period, &policy.AlertThresholds, &policy.BaseCreditUnits, &policy.Status, &policy.Revision); err != nil {
 			return nil, err
 		}
 		policy.ScopeType = domain.ScopeType(scopeType)
@@ -737,6 +737,9 @@ func (transaction *sqlTransaction) SaveSettlement(ctx context.Context, invocatio
 		if err != nil || changed != 1 {
 			return domain.ErrConflict
 		}
+		if err := transaction.enqueueAlerts(ctx, account, invocation.RecordedAt); err != nil {
+			return err
+		}
 	}
 	for _, entry := range entries {
 		if entry.EntryID == "" || entry.TenantID != invocation.TenantID || entry.ReferenceID != invocation.RequestID || entry.EntryType != "usage" || entry.CreditDeltaUnits >= 0 || entry.CreatedAt.IsZero() {
@@ -752,7 +755,7 @@ func (transaction *sqlTransaction) SaveSettlement(ctx context.Context, invocatio
 	}
 	queueWaitMs := max(int64(0), invocation.RecordedAt.UTC().UnixMilli()-invocation.OccurredAt.UTC().UnixMilli())
 	statement, arguments, err := query.NewInsertBuilder(transaction.renderer, invocationTable).
-		Columns(
+		Columns("organization_id", "billing_day", "currency",
 			"invocation_id", "tenant_id", "request_id", "user_id", "runtime_id", "route_key", "route_revision",
 			"connection_key", "connection_revision", "pricing_revision", "protocol", "provider", "provider_model",
 			"outcome", "reached_provider", "usage_source", "usage_trusted", "input_tokens", "output_tokens",
@@ -761,7 +764,7 @@ func (transaction *sqlTransaction) SaveSettlement(ctx context.Context, invocatio
 			"settlement_authorization_revision", "evidence_digest", "traceparent", "attempt", "queue_wait_ms", "payload_json",
 		).
 		Values(
-			invocation.InvocationID, invocation.TenantID, invocation.RequestID, invocation.UserID, invocation.RuntimeID,
+			invocation.OrganizationID, invocation.RecordedAt.UTC().Format(time.DateOnly), invocation.Pricing.Currency, invocation.InvocationID, invocation.TenantID, invocation.RequestID, invocation.UserID, invocation.RuntimeID,
 			invocation.RouteKey, invocation.RouteRevision, invocation.ConnectionKey, invocation.ConnectionRevision,
 			invocation.Pricing.PricingRevision, invocation.Protocol, invocation.Provider, invocation.ProviderModel,
 			invocation.Outcome, invocation.ReachedProvider, invocation.UsageSource, invocation.UsageTrusted,

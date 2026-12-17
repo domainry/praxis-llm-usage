@@ -51,6 +51,7 @@ func NewRouter(dependencies RouterDependencies) (http.Handler, error) {
 		}
 		router.Handle(usage.ManagementBasePath+"/", dependencies.Management)
 		if dependencies.Topup != nil {
+			router.Handle("/internal/workflow/v1", dependencies.Topup)
 			router.Handle(usage.ManagementTopupBasePath, dependencies.Topup)
 			router.Handle(usage.ManagementTopupBasePath+"/", dependencies.Topup)
 			router.Handle(usage.ManagementZeroUsageBasePath, dependencies.Topup)

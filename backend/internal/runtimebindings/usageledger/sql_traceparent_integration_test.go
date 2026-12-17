@@ -17,6 +17,12 @@ func TestSQLiteTraceparentPersistsOnAdmissionSettlementAndExternalObservation(t 
 }
 
 func TestPostgresTraceparentPersistsOnAdmissionSettlementAndExternalObservation(t *testing.T) {
+	store, service := openPostgresUsageStore(t)
+	runTraceparentPersistenceContract(t, store, service)
+}
+
+func openPostgresUsageStore(t *testing.T) (*SQLStore, *sqliteApplication) {
+	t.Helper()
 	dsn := os.Getenv("PRAXIS_LLM_USAGE_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("PRAXIS_LLM_USAGE_TEST_POSTGRES_DSN is not configured")
@@ -29,7 +35,7 @@ func TestPostgresTraceparentPersistsOnAdmissionSettlementAndExternalObservation(
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer host.Close()
+	t.Cleanup(func() { _ = host.Close() })
 	coordinator, err := databasehost.NewMigrationCoordinator(host)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +48,7 @@ func TestPostgresTraceparentPersistsOnAdmissionSettlementAndExternalObservation(
 		t.Fatal(err)
 	}
 	service := &sqliteApplication{capabilities: &sqliteCapabilities{SQLStore: store}}
-	runTraceparentPersistenceContract(t, store, service)
+	return store, service
 }
 
 func runTraceparentPersistenceContract(t *testing.T, store *SQLStore, service *sqliteApplication) {

@@ -11,7 +11,7 @@ export default defineConfig({
     lib: {
       entry: "src/index.tsx",
       formats: ["es"],
-      fileName: () => "praxis-llm-usage-module.v0.2.11.js",
+      fileName: () => "praxis-llm-usage-module.v0.2.15.js",
     },
     outDir: "../backend/internal/httpapi/frontendmodule/assets",
     rollupOptions: {

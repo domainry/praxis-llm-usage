@@ -39,7 +39,10 @@ func NewTopupHandler(authenticator identitysdk.PrincipalAuthenticator, store Top
 		return nil, err
 	}
 	h := &topupHandler{store: store, adjuster: adjuster}
-	return identity.Authenticate(http.HandlerFunc(h.serveHTTP)), nil
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /internal/workflow/v1", workflowEndpoint(h.workflow))
+	mux.Handle("/", identity.Authenticate(http.HandlerFunc(h.serveHTTP)))
+	return mux, nil
 }
 
 type topupHandler struct {
@@ -70,13 +73,6 @@ func (h *topupHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeTopupJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 		}
-		return
-	}
-
-	if strings.HasSuffix(path, "/review") && r.Method == http.MethodPost {
-		requestID := strings.TrimSuffix(path, "/review")
-		requestID = strings.Trim(requestID, "/")
-		h.handleReview(w, r, principal, requestID)
 		return
 	}
 
@@ -124,8 +120,8 @@ func (h *topupHandler) handleCreate(w http.ResponseWriter, r *http.Request, prin
 		subjectID = principal.UserID
 	}
 	rec, err := h.store.Create(r.Context(), ledgerbindings.CreateTopupInput{
-		TenantID:            principal.TenantID,
-		RequesterID:         principal.UserID,
+		TenantID:    principal.TenantID,
+		RequesterID: principal.UserID, Manager: principal.User.ManagerUserID, ApplicantName: principal.User.Name,
 		PolicyID:            body.PolicyID,
 		ScopeType:           scopeType,
 		SubjectID:           subjectID,
@@ -134,6 +130,10 @@ func (h *topupHandler) handleCreate(w http.ResponseWriter, r *http.Request, prin
 		Reason:              body.Reason,
 	})
 	if err != nil {
+		if errors.Is(err, domain.ErrNotConfigured) {
+			writeTopupJSON(w, http.StatusUnprocessableEntity, map[string]string{"code": "monthly_policy_missing"})
+			return
+		}
 		status := http.StatusInternalServerError
 		if errors.Is(err, domain.ErrInvalid) {
 			status = http.StatusBadRequest
@@ -142,81 +142,6 @@ func (h *topupHandler) handleCreate(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 	writeTopupJSON(w, http.StatusCreated, rec)
-}
-
-func (h *topupHandler) handleReview(w http.ResponseWriter, r *http.Request, principal identitysdk.Principal, requestID string) {
-	if !principalHasAny(principal, domain.CapabilityCreditAdjust, domain.CapabilityPolicyManage) {
-		writeTopupJSON(w, http.StatusForbidden, map[string]string{"error": "permission_denied"})
-		return
-	}
-	var body struct {
-		Decision          string `json:"decision"`
-		ReviewNote        string `json:"review_note"`
-		PolicyID          string `json:"policy_id"`
-		CurrentPeriod     string `json:"current_period"`
-		ConfirmCrossCycle bool   `json:"confirm_cross_cycle"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeTopupJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
-		return
-	}
-	mgmtPrincipal := domain.ManagementPrincipal{
-		TenantID:              principal.TenantID,
-		SubjectID:             principal.UserID,
-		AuthorizationRevision: principal.AuthorizationRevision,
-		Capabilities: map[string]struct{}{
-			domain.CapabilityCreditAdjust: {},
-		},
-	}
-	rec, err := h.store.Review(r.Context(), ledgerbindings.ReviewTopupInput{
-		TenantID:          principal.TenantID,
-		RequestID:         requestID,
-		ReviewerID:        principal.UserID,
-		Decision:          body.Decision,
-		ReviewNote:        body.ReviewNote,
-		CurrentPeriod:     body.CurrentPeriod,
-		ConfirmCrossCycle: body.ConfirmCrossCycle,
-		CreditFn: func(ctx context.Context, req ledgerbindings.TopupRequestRecord) (string, error) {
-			policyID := strings.TrimSpace(body.PolicyID)
-			if policyID == "" {
-				policyID = strings.TrimSpace(req.PolicyID)
-			}
-			if policyID == "" {
-				return "", domain.ErrNotConfigured
-			}
-			adjID := "topup:" + req.RequestID
-			reason := "topup approved: " + req.Reason
-			if len(reason) > 200 {
-				reason = reason[:200]
-			}
-			adj, _, adjErr := h.adjuster.AdjustCredits(ctx, mgmtPrincipal, domain.AdjustCreditsCommand{
-				AdjustmentID:     adjID,
-				PolicyID:         policyID,
-				CreditDeltaUnits: req.RequestedDeltaUnits,
-				Reason:           reason,
-			})
-			if adjErr != nil {
-				return "", adjErr
-			}
-			return adj.AdjustmentID, nil
-		},
-	})
-	if err != nil {
-		switch {
-		case errors.Is(err, domain.ErrInvalid):
-			writeTopupJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		case errors.Is(err, domain.ErrForbidden):
-			writeTopupJSON(w, http.StatusForbidden, map[string]string{"error": "self_approval_forbidden"})
-		case errors.Is(err, domain.ErrNotFound):
-			writeTopupJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-		case errors.Is(err, domain.ErrConflict):
-			writeTopupJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-		default:
-			writeTopupJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		}
-		return
-	}
-	writeTopupJSON(w, http.StatusOK, rec)
 }
 
 func (h *topupHandler) handleZeroUsage(w http.ResponseWriter, r *http.Request, principal identitysdk.Principal) {
@@ -250,6 +175,17 @@ func (h *topupHandler) handleZeroUsage(w http.ResponseWriter, r *http.Request, p
 		Roles:       roles,
 	}}
 	period := strings.TrimSpace(r.URL.Query().Get("period"))
+	if period != "" && period != "monthly" && period != "daily" {
+		writeTopupJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_period"})
+		return
+	}
+	if r.URL.Query().Get("scope") == "tenant" {
+		if !principalHasAny(principal, domain.CapabilityTenantRead) {
+			writeTopupJSON(w, http.StatusForbidden, map[string]string{"error": "permission_denied"})
+			return
+		}
+		members = nil // Explicit tenant report: one row per policy account.
+	}
 	rows, err := h.store.QueryZeroUsageAccounts(r.Context(), principal.TenantID, period, members)
 	if err != nil {
 		writeTopupJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

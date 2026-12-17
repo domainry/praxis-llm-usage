@@ -20,7 +20,12 @@ export interface BrokerRequest {
 }
 
 export interface PraxisUsageHost {
-  choices?: Partial<Record<"members", import("./choice").ChoiceSource>>;
+  availablePages?: string[];
+  initialTab?: string;
+  openModelPage?(path:string, tab:string):void;
+  openTopups?: boolean;
+  quotaActionsRef?: (slot: { actions: HTMLDivElement; history: HTMLDivElement | null; openHistory: () => void } | null) => void;
+  choices?: Partial<Record<"members"|"organizations"|"roles", import("./choice").ChoiceSource>>;
   locale: string;
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;

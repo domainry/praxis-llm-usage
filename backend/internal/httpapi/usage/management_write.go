@@ -15,11 +15,13 @@ type createPolicyRequest struct {
 	ScopeType       domain.ScopeType `json:"scope_type"`
 	SubjectID       string           `json:"subject_id"`
 	Period          string           `json:"period"`
+	AlertThresholds string           `json:"alert_thresholds,omitempty"`
 	BaseCreditUnits int64            `json:"base_credit_units"`
 }
 
 type updatePolicyRequest struct {
 	PolicyID        string `json:"policy_id"`
+	AlertThresholds string `json:"alert_thresholds,omitempty"`
 	BaseCreditUnits int64  `json:"base_credit_units"`
 	Status          string `json:"status"`
 }
@@ -36,6 +38,7 @@ type policyWriteResponse struct {
 	ScopeType       domain.ScopeType `json:"scope_type"`
 	SubjectID       string           `json:"subject_id,omitempty"`
 	Period          string           `json:"period"`
+	AlertThresholds string           `json:"alert_thresholds,omitempty"`
 	BaseCreditUnits int64            `json:"base_credit_units"`
 	Status          string           `json:"status"`
 	Revision        int64            `json:"revision"`
@@ -91,16 +94,19 @@ func (handler *managementHandler) serveCreatePolicy(
 	}
 	candidate := domain.Policy{
 		PolicyID: input.PolicyID, TenantID: principal.TenantID, ScopeType: input.ScopeType,
-		SubjectID: input.SubjectID, Period: input.Period, BaseCreditUnits: input.BaseCreditUnits,
+		SubjectID: input.SubjectID, Period: input.Period, BaseCreditUnits: input.BaseCreditUnits, AlertThresholds: input.AlertThresholds,
 		Status: "active", Revision: 1,
 	}
 	if request.Header.Get("Idempotency-Key") != input.PolicyID || candidate.Validate() != nil {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	if !handler.checkWebhook(response, principal, input.AlertThresholds) {
+		return
+	}
 	result, replayed, err := handler.application.CreatePolicy(request.Context(), principal, domain.CreatePolicyCommand{
 		PolicyID: input.PolicyID, ScopeType: input.ScopeType, SubjectID: input.SubjectID,
-		Period: input.Period, BaseCreditUnits: input.BaseCreditUnits,
+		Period: input.Period, BaseCreditUnits: input.BaseCreditUnits, AlertThresholds: input.AlertThresholds,
 	})
 	if err != nil {
 		writeManagementDomainError(response, err)
@@ -122,14 +128,17 @@ func (handler *managementHandler) serveUpdatePolicy(
 	var input updatePolicyRequest
 	expectedRevision, revisionErr := expectedPolicyRevision(request)
 	if revisionErr != nil || !handler.decodeManagementInput(request, policy, principal, &input) || !domain.ValidIdentity(input.PolicyID) ||
-		input.BaseCreditUnits < 1 || input.Status != "active" && input.Status != "disabled" ||
+		!domain.ValidThresholds(input.AlertThresholds) || input.BaseCreditUnits < 1 || input.Status != "active" && input.Status != "disabled" ||
 		request.Header.Get("Idempotency-Key") != input.PolicyID+":revision:"+strconv.FormatInt(expectedRevision, 10) {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	if input.Status == "active" && !handler.checkWebhook(response, principal, input.AlertThresholds) {
+		return
+	}
 	result, replayed, err := handler.application.UpdatePolicy(request.Context(), principal, domain.UpdatePolicyCommand{
 		PolicyID: input.PolicyID, ExpectedRevision: expectedRevision,
-		BaseCreditUnits: input.BaseCreditUnits, Status: input.Status,
+		BaseCreditUnits: input.BaseCreditUnits, AlertThresholds: input.AlertThresholds, Status: input.Status,
 	})
 	if err != nil {
 		writeManagementDomainError(response, err)
@@ -197,7 +206,7 @@ func (handler *managementHandler) serveAdjustCredits(
 func newPolicyWriteResponse(value domain.Policy, replayed bool) policyWriteResponse {
 	return policyWriteResponse{
 		PolicyID: value.PolicyID, ScopeType: value.ScopeType, SubjectID: value.SubjectID,
-		Period: value.Period, BaseCreditUnits: value.BaseCreditUnits,
+		Period: value.Period, BaseCreditUnits: value.BaseCreditUnits, AlertThresholds: value.AlertThresholds,
 		Status: value.Status, Revision: value.Revision, Replayed: replayed,
 	}
 }
@@ -213,4 +222,12 @@ func (handler *managementHandler) decodeManagementInput(
 		return false
 	}
 	return true
+}
+
+func (handler *managementHandler) checkWebhook(w http.ResponseWriter, p domain.ManagementPrincipal, value string) bool {
+	if value == "" || handler.webhookConfigured != nil && handler.webhookConfigured(p.TenantID) {
+		return true
+	}
+	writeManagementError(w, http.StatusUnprocessableEntity, "webhook_unconfigured")
+	return false
 }

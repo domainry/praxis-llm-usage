@@ -62,7 +62,7 @@ func CreatePolicy(
 	command = normalizeCreatePolicyCommand(command)
 	policy := domain.Policy{
 		PolicyID: command.PolicyID, TenantID: principal.TenantID, ScopeType: command.ScopeType,
-		SubjectID: command.SubjectID, Period: command.Period, BaseCreditUnits: command.BaseCreditUnits,
+		SubjectID: command.SubjectID, Period: command.Period, BaseCreditUnits: command.BaseCreditUnits, AlertThresholds: command.AlertThresholds,
 		Status: "active", Revision: 1,
 	}
 	if ctx == nil || capabilities == nil ||
@@ -76,7 +76,7 @@ func CreatePolicy(
 	commandDigest := domain.Fingerprint(
 		domain.PolicyCreated, principal.TenantID, principal.SubjectID, principal.AuthorizationRevision,
 		policy.PolicyID, string(policy.ScopeType), policy.SubjectID, policy.Period,
-		strconv.FormatInt(policy.BaseCreditUnits, 10), policy.Status,
+		strconv.FormatInt(policy.BaseCreditUnits, 10), policy.AlertThresholds, policy.Status,
 	)
 	change := newPolicyChange(domain.PolicyCreated, principal, policy, 0, commandDigest, now)
 	var replayed bool
@@ -129,7 +129,7 @@ func UpdatePolicy(
 	commandDigest := domain.Fingerprint(
 		domain.PolicyUpdated, principal.TenantID, principal.SubjectID, principal.AuthorizationRevision,
 		command.PolicyID, strconv.FormatInt(command.ExpectedRevision, 10),
-		strconv.FormatInt(command.BaseCreditUnits, 10), command.Status,
+		strconv.FormatInt(command.BaseCreditUnits, 10), command.AlertThresholds, command.Status,
 	)
 	var updated domain.Policy
 	var replayed bool
@@ -141,7 +141,7 @@ func UpdatePolicy(
 		if current.TenantID != principal.TenantID || current.Validate() != nil {
 			return domain.ErrConflict
 		}
-		if current.Revision == command.ExpectedRevision+1 && current.BaseCreditUnits == command.BaseCreditUnits && current.Status == command.Status {
+		if current.Revision == command.ExpectedRevision+1 && current.BaseCreditUnits == command.BaseCreditUnits && current.AlertThresholds == command.AlertThresholds && current.Status == command.Status {
 			change, changeErr := transaction.PolicyChangeForRevision(ctx, principal.TenantID, current.PolicyID, current.Revision)
 			if changeErr != nil || !change.Binds(current) || change.CommandDigest != commandDigest {
 				return domain.ErrConflict
@@ -153,6 +153,7 @@ func UpdatePolicy(
 			return domain.ErrConflict
 		}
 		updated = current
+		updated.AlertThresholds = command.AlertThresholds
 		updated.BaseCreditUnits = command.BaseCreditUnits
 		updated.Status = command.Status
 		updated.Revision++
@@ -182,7 +183,7 @@ func newPolicyChange(
 		)[:32],
 		CommandDigest: commandDigest, Operation: operation, TenantID: principal.TenantID,
 		PolicyID: policy.PolicyID, ScopeType: policy.ScopeType, SubjectID: policy.SubjectID,
-		Period: policy.Period, BaseCreditUnits: policy.BaseCreditUnits, Status: policy.Status,
+		Period: policy.Period, BaseCreditUnits: policy.BaseCreditUnits, AlertThresholds: policy.AlertThresholds, Status: policy.Status,
 		PreviousRevision: previousRevision, PolicyRevision: policy.Revision,
 		ActorID: principal.SubjectID, AuthorizationRevision: principal.AuthorizationRevision, OccurredAt: now,
 	}
