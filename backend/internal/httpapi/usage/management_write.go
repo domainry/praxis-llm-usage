@@ -10,6 +10,10 @@ import (
 	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 )
 
+// MaxPolicyBaseCreditUnits caps a single policy's base allowance so typos such as
+// 999999999999999 cannot silently create an effectively unlimited quota.
+const MaxPolicyBaseCreditUnits int64 = 1_000_000_000_000
+
 type createPolicyRequest struct {
 	PolicyID        string           `json:"policy_id"`
 	ScopeType       domain.ScopeType `json:"scope_type"`
@@ -92,6 +96,10 @@ func (handler *managementHandler) serveCreatePolicy(
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	if input.BaseCreditUnits > MaxPolicyBaseCreditUnits {
+		writeManagementError(response, http.StatusBadRequest, "base_credit_units_too_large")
+		return
+	}
 	candidate := domain.Policy{
 		PolicyID: input.PolicyID, TenantID: principal.TenantID, ScopeType: input.ScopeType,
 		SubjectID: input.SubjectID, Period: input.Period, BaseCreditUnits: input.BaseCreditUnits, AlertThresholds: input.AlertThresholds,
@@ -131,6 +139,10 @@ func (handler *managementHandler) serveUpdatePolicy(
 		!domain.ValidThresholds(input.AlertThresholds) || input.BaseCreditUnits < 1 || input.Status != "active" && input.Status != "disabled" ||
 		request.Header.Get("Idempotency-Key") != input.PolicyID+":revision:"+strconv.FormatInt(expectedRevision, 10) {
 		writeManagementError(response, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if input.BaseCreditUnits > MaxPolicyBaseCreditUnits {
+		writeManagementError(response, http.StatusBadRequest, "base_credit_units_too_large")
 		return
 	}
 	if input.Status == "active" && !handler.checkWebhook(response, principal, input.AlertThresholds) {

@@ -144,6 +144,8 @@ export const zhCN = {
 	formProblem: "请检查标出的字段",
 	fieldRequired: "请输入内容。",
 	identifierInvalid: "仅可使用字母、数字、点、冒号、斜杠、下划线或连字符。",
+	creditsTooLarge: "基础额度不能超过 1,000,000,000,000，请确认数值是否输入正确。",
+	invalidPolicyRequest: "提交内容格式不正确，请检查标出的字段后重试。",
 	positiveCredits: "请输入大于零的整数。",
 	nonZeroDelta: "请输入正整数。",
 	plainTextReason: "请输入不含标记、最多 256 个字符的纯文本。",

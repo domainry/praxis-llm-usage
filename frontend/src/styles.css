@@ -805,6 +805,15 @@
   font-weight: 520;
 }
 
+/* Highlight the control that owns a validation error, not just the message under it. */
+.praxis-llm-usage-root [aria-invalid="true"],
+[aria-invalid="true"].pu-input,
+input[aria-invalid="true"],
+textarea[aria-invalid="true"] {
+  border-color: var(--pu-danger) !important;
+  box-shadow: 0 0 0 1px var(--pu-danger);
+}
+
 .pu-modal-actions {
   position: sticky;
   bottom: 0;

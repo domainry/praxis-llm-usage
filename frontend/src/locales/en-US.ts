@@ -142,6 +142,8 @@ export const enUS = {
 	formProblem: "Check the highlighted fields",
 	fieldRequired: "Enter a value.",
 	identifierInvalid: "Use letters, numbers, dot, colon, slash, underscore or hyphen.",
+	creditsTooLarge: "The base allowance cannot exceed 1,000,000,000,000. Check the value.",
+	invalidPolicyRequest: "Some fields are invalid. Check the marked fields and try again.",
 	positiveCredits: "Enter a whole number greater than zero.",
 	nonZeroDelta: "Enter a positive whole number.",
 	plainTextReason: "Enter plain text without markup, up to 256 characters.",

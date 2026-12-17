@@ -144,6 +144,8 @@ export const jaJP = {
 	formProblem: "入力内容を確認してください",
 	fieldRequired: "値を入力してください。",
 	identifierInvalid: "英数字、ピリオド、コロン、スラッシュ、アンダースコア、ハイフンを使用してください。",
+	creditsTooLarge: "基本クォータは 1,000,000,000,000 を超えることはできません。値を確認してください。",
+	invalidPolicyRequest: "一部の項目が正しくありません。表示された項目を確認して再試行してください。",
 	positiveCredits: "0 より大きい整数を入力してください。",
 	nonZeroDelta: "正の整数を入力してください。",
 	plainTextReason: "マークアップを含まない 256 文字以内のテキストを入力してください。",

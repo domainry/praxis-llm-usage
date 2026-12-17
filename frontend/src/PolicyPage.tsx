@@ -385,12 +385,12 @@ function PolicyDialog({ open, onOpenChange, host, t, policy, restoreFocusRef, on
 				</label>
 			) : null}
 			<FormErrorSummary ref={summaryRef} errors={errors} failure={failure} t={t} />
-			<label>{t.text("policyId")}<Input name="policyId" disabled={Boolean(policy)} autoFocus={!policy} value={values.policyId} onChange={(event) => setValues({ ...values, policyId: event.target.value })} />{errors.policyId ? <small className="pu-field-error">{errors.policyId}</small> : null}</label>
+			<label>{t.text("policyId")}<Input name="policyId" aria-invalid={errors.policyId ? true : undefined} disabled={Boolean(policy)} autoFocus={!policy} value={values.policyId} onChange={(event) => setValues({ ...values, policyId: event.target.value })} />{errors.policyId ? <small className="pu-field-error">{errors.policyId}</small> : null}</label>
 			<div className="pu-form-grid"><label>{t.text("scope")}<Select disabled={Boolean(policy)} value={values.scopeType} onChange={(event) => setValues({ ...values, scopeType: event.target.value as PolicyScopeType, subjectId: "" })} options={[{ value: "tenant", label: t.text("scopeTenant") }, { value: "organization", label: t.text("scopeOrgUnit") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} /></label>
 			<label>{t.text("period")}<Select disabled={Boolean(policy)} value={values.period} onChange={(event) => setValues({ ...values, period: event.target.value as "daily" | "monthly" })} options={[{ value: "daily", label: t.text("periodDaily") }, { value: "monthly", label: t.text("periodMonthly") }]} /></label></div>
 			{values.scopeType !== "tenant" ? <label key={values.scopeType}>{t.text("subjectId")}{!policy && subjectDirectory(host,values.scopeType) ? <praxis-choice config={{ label: t.text("subjectId"), value: values.subjectId, load: subjectDirectory(host,values.scopeType)!,
-        onPick: subjectId => setValues({ ...values, subjectId }) }} /> : <Input disabled={Boolean(policy)} value={values.subjectId} onChange={(event) => setValues({ ...values, subjectId: event.target.value })} />}{errors.subjectId ? <small className="pu-field-error">{errors.subjectId}</small> : null}</label> : null}
-			<label>{t.text("baseCredits")}<Input inputMode="numeric" value={values.baseCreditUnits || ""} onChange={(event) => setValues({ ...values, baseCreditUnits: Number(event.target.value) })} />{errors.baseCreditUnits ? <small className="pu-field-error">{errors.baseCreditUnits}</small> : null}</label>
+        onPick: subjectId => setValues({ ...values, subjectId }) }} /> : <Input aria-invalid={errors.subjectId ? true : undefined} disabled={Boolean(policy)} value={values.subjectId} onChange={(event) => setValues({ ...values, subjectId: event.target.value })} />}{errors.subjectId ? <small className="pu-field-error">{errors.subjectId}</small> : null}</label> : null}
+			<label>{t.text("baseCredits")}<Input inputMode="numeric" aria-invalid={errors.baseCreditUnits ? true : undefined} value={values.baseCreditUnits || ""} onChange={(event) => setValues({ ...values, baseCreditUnits: Number(event.target.value) })} />{errors.baseCreditUnits ? <small className="pu-field-error">{errors.baseCreditUnits}</small> : null}</label>
 			<label>{t.locale==="zh-CN"?"额度用到多少时提醒（%）":"Webhook thresholds (%)"}
               <Input placeholder="80,100" value={values.alertThresholds ?? ""} onChange={event => setValues({...values,alertThresholds:event.target.value.replace(/，/g,",").replace(/ /g,"")})}/>
             </label>
@@ -434,7 +434,7 @@ function AdjustmentDialog({ open, onOpenChange, host, t, policy, restoreFocusRef
 			</fieldset>
 			<label><span className="praxis-title">{t.text("creditDelta")}<praxis-tip label={t.text("creditDelta")} text={t.text("currentPeriodOnly")} /></span><Input autoFocus inputMode="numeric" disabled={submitting} value={amount} onChange={event => setAmount(event.target.value)} />{errors.delta ? <small className="pu-field-error">{errors.delta}</small> : null}</label>
 			{Number.isSafeInteger(delta) && delta !== 0 && <output className="pu-delta-preview">{t.text("creditChangePreview")} <strong>{delta > 0 ? "+" : ""}{delta}</strong></output>}
-			<label>{t.text("adjustmentReason")}<Textarea rows={4} value={reason} onChange={(event) => setReason(event.target.value)} />{errors.reason ? <small className="pu-field-error">{errors.reason}</small> : null}</label>
+			<label>{t.text("adjustmentReason")}<Textarea rows={4} aria-invalid={errors.reason ? true : undefined} value={reason} onChange={(event) => setReason(event.target.value)} />{errors.reason ? <small className="pu-field-error">{errors.reason}</small> : null}</label>
 			<div className="pu-modal-actions"><Button type="button" onClick={() => onOpenChange(false)} disabled={submitting}>{t.text("cancel")}</Button><Button variant="primary" type="submit" disabled={submitting}>{t.text(submitting ? "submitting" : "applyAdjustment")}</Button></div>
 		</form>
 	</ModalContent></Dialog>;
@@ -446,12 +446,16 @@ const FormErrorSummary = React.forwardRef<HTMLDivElement, { errors: FieldErrors;
 	return <div className="pu-form-errors" role="alert" tabIndex={-1} ref={ref}><strong>{t.text("formProblem")}</strong><ul>{failure ? <li>{writeFailure(t, failure)}</li> : null}{messages.map((message) => <li key={message}>{message}</li>)}</ul></div>;
 });
 
+// Mirrors the backend MaxPolicyBaseCreditUnits guard against accidental near-unlimited quotas.
+const MAX_BASE_CREDIT_UNITS = 1_000_000_000_000;
+
 function validatePolicy(value: CreatePolicyInput, t: Translator): FieldErrors {
 	const errors: FieldErrors = {};
 	if (!validAlerts(value.alertThresholds ?? "")) errors.thresholds = t.locale==="zh-CN"?"请检查阈值，例如 80,100":"Check thresholds, e.g. 80,100";
 	if (!identifier.test(value.policyId)) errors.policyId = value.policyId ? t.text("identifierInvalid") : t.text("fieldRequired");
 	if (value.scopeType !== "tenant" && !identifier.test(value.subjectId)) errors.subjectId = value.subjectId ? t.text("identifierInvalid") : t.text("fieldRequired");
 	if (!Number.isSafeInteger(value.baseCreditUnits) || value.baseCreditUnits < 1) errors.baseCreditUnits = t.text("positiveCredits");
+	else if (value.baseCreditUnits > MAX_BASE_CREDIT_UNITS) errors.baseCreditUnits = t.text("creditsTooLarge");
 	return errors;
 }
 
@@ -462,6 +466,8 @@ function newAdjustmentID(): string {
 
 function toFailure(error: unknown): ApiFailure { return error instanceof ApiFailure ? error : new ApiFailure(0, "request_failed"); }
 function writeFailure(t: Translator, failure: ApiFailure): string {
+	if (failure.code === "base_credit_units_too_large") return t.text("creditsTooLarge");
+	if (failure.status === 400) return t.text("invalidPolicyRequest");
 	if (failure.status === 422) return t.locale==="zh-CN"?"组织尚未配置 Webhook 接收地址，请联系部署管理员。":"Ask the operator to configure the organization webhook.";
 	if (failure.status === 409) return t.text("conflictMessage");
 	if (failure.status === 429) return t.text("rateLimitMessage");
