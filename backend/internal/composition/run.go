@@ -12,6 +12,7 @@ import (
 
 	"github.com/domainry/praxis-llm-usage/internal/composition/serviceprincipal"
 	"github.com/domainry/praxis-llm-usage/internal/httpapi/tracecontext"
+	"github.com/domainry/praxis-llm-usage/internal/observability"
 )
 
 const servicePort = "31941"
@@ -27,7 +28,7 @@ func Run(options Options) error {
 	}
 	defer runtime.Close()
 	server := &http.Server{
-		Addr: net.JoinHostPort(options.BindHost, servicePort), Handler: tracecontext.WrapW3CTraceparent(runtime.Handler),
+		Addr: net.JoinHostPort(options.BindHost, servicePort), Handler: observability.WrapHTTP("praxis-llm-usage", tracecontext.WrapW3CTraceparent(runtime.Handler)),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
