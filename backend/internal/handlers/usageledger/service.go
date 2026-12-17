@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"reflect"
 	"sort"
 	"time"
 
 	domain "github.com/domainry/praxis-llm-usage/internal/domain/usageledger"
+	"github.com/domainry/praxis-llm-usage/internal/observability"
 )
 
 type AdmitCapabilities interface {
@@ -184,7 +186,22 @@ func Admit(
 		})
 	})
 	if err != nil {
+		observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-llm-usage", "usage.admit.failed", map[string]any{
+			"tenant_id":  principal.TenantID,
+			"request_id": request.RequestID,
+			"stage":      "admit",
+			"error_code": err.Error(),
+			"retryable":  !errors.Is(err, domain.ErrIdempotencyConflict),
+		})
 		return domain.AdmissionSnapshot{}, false, err
+	}
+	if !snapshot.Allowed {
+		observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-llm-usage", "usage.admit.denied", map[string]any{
+			"tenant_id":  principal.TenantID,
+			"request_id": request.RequestID,
+			"reason":     snapshot.Reason,
+			"replayed":   replayed,
+		})
 	}
 	return snapshot, replayed, nil
 }
@@ -286,7 +303,27 @@ func Settle(
 		return nil
 	})
 	if err != nil {
+		observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-llm-usage", "usage.settle.failed", map[string]any{
+			"tenant_id":  principal.TenantID,
+			"request_id": evidence.RequestID,
+			"stage":      "settle",
+			"error_code": err.Error(),
+			"retryable":  !errors.Is(err, domain.ErrIdempotencyConflict) && !errors.Is(err, domain.ErrForbidden),
+		})
 		return domain.Settlement{}, false, err
+	}
+	if replayed {
+		observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-llm-usage", "usage.settle.replayed", map[string]any{
+			"tenant_id":  principal.TenantID,
+			"request_id": evidence.RequestID,
+		})
+	} else {
+		observability.LogBizEvent(ctx, nil, slog.LevelInfo, "praxis-llm-usage", "usage.settle.completed", map[string]any{
+			"tenant_id":     principal.TenantID,
+			"request_id":    evidence.RequestID,
+			"route_key":     settlement.Invocation.RouteKey,
+			"charged_units": settlement.Invocation.Charge.ChargedCreditUnits,
+		})
 	}
 	return settlement, replayed, nil
 }
